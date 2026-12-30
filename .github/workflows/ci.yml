@@ -6,15 +6,48 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing version tag to retry or fill missing release files (leave empty for CI only)
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 jobs:
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - name: Validate manual release request
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main && "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
+      - id: resolve
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
   python:
+    needs: source
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.sha }}
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.14"
@@ -35,12 +68,25 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run mypy --strict packages/
-      - run: uv run pytest --cov
+      - name: Run Python tests and enforce coverage
+        shell: bash
+        run: |
+          uv run pytest --cov --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/pytest.log"
+      - name: Report failing tests and coverage
+        if: failure()
+        run: |
+          if [[ -f "$RUNNER_TEMP/pytest.log" ]]; then
+            grep -E '^(FAILED |ERROR |FAIL Required test coverage|=+ .*failed)' "$RUNNER_TEMP/pytest.log" \
+              | cut -c1-200 | head -30 | sed 's/^/::error::/' || true
+          fi
 
   frontend:
+    needs: source
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.sha }}
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.14"
@@ -58,7 +104,15 @@ jobs:
       - run: pnpm -C frontend check
       - run: pnpm -C frontend build
       - run: pnpm -C frontend exec playwright install --with-deps chromium
-      - run: pnpm -C frontend test:e2e --workers=2
+      - name: Run browser tests
+        shell: bash
+        run: pnpm -C frontend test:e2e --workers=2 | tee "$RUNNER_TEMP/playwright.log"
+      - name: Report failed browser tests
+        if: failure()
+        run: |
+          if [[ -f "$RUNNER_TEMP/playwright.log" ]]; then
+            grep -E '^  +[0-9]+\) e2e/' "$RUNNER_TEMP/playwright.log" | sed 's/^/::error::/' || true
+          fi
       - name: Save browser failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
@@ -71,9 +125,12 @@ jobs:
           retention-days: 7
 
   terraform:
+    needs: source
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.sha }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: tools/terraform-provider-virtbyte/go.mod
@@ -82,17 +139,23 @@ jobs:
         run: go test ./...
 
   helm:
+    needs: source
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.sha }}
       - uses: azure/setup-helm@v5
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-yaml
       - run: bash tools/validate_helm.sh
 
   deploy-configuration:
+    needs: source
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.sha }}
       - name: Validate Compose stacks and shell scripts
         run: |
           docker compose -f deploy/compose.yaml --env-file deploy/.env.example config -q
@@ -108,7 +171,8 @@ jobs:
           docker run --rm -v "$PWD/deploy/monitoring:/m:ro" --entrypoint promtool prom/prometheus:v3.15.1 check rules /m/alerts.yml
 
   release-version:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: source
+    if: needs.source.outputs.tag != ''
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -116,9 +180,11 @@ jobs:
     steps:
       - id: version
         name: Validate release tag and derive artifact identities
+        env:
+          TAG: ${{ needs.source.outputs.tag }}
         shell: bash
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "Release tags must use vMAJOR.MINOR.PATCH." >&2
             exit 1
@@ -127,13 +193,15 @@ jobs:
           echo "image-prefix=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
   release-files:
-    needs: release-version
+    needs: [source, release-version]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.release-version.outputs.version }}
       IMAGE_PREFIX: ${{ needs.release-version.outputs.image-prefix }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.sha }}
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.14"
@@ -152,9 +220,15 @@ jobs:
       - uses: azure/setup-helm@v5
       - name: Install native packaging and verification tools
         run: |
-          curl -fsSL https://repo.goreleaser.com/apt/gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/goreleaser.gpg
-          echo "deb [signed-by=/usr/share/keyrings/goreleaser.gpg] https://repo.goreleaser.com/apt/ /" | sudo tee /etc/apt/sources.list.d/goreleaser.list
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends nfpm rpm rpm2cpio cpio python3-yaml
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio python3-yaml
+          archive="$RUNNER_TEMP/nfpm.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+          echo "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/nfpm-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/nfpm-bin" nfpm
+          echo "$RUNNER_TEMP/nfpm-bin" >> "$GITHUB_PATH"
       - name: Build Python wheels and source distributions
         run: |
           bash tools/prepare_release.sh "$VERSION"
@@ -208,7 +282,7 @@ jobs:
           if-no-files-found: error
 
   release-images:
-    needs: release-version
+    needs: [source, release-version]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -229,6 +303,8 @@ jobs:
       BUILD_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.sha }}
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.14"
@@ -238,7 +314,7 @@ jobs:
           docker build -f deploy/Dockerfile --target "$BUILD_TARGET" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.version=$VERSION" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.revision=${{ needs.source.outputs.sha }}" \
             -t "$IMAGE_PREFIX-$COMPONENT:$VERSION" .
       - name: Smoke-test image and component boundaries
         run: |
@@ -273,45 +349,51 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: [python, frontend, terraform, helm, deploy-configuration, release-version, release-files, release-images]
+    needs: [source, python, frontend, terraform, helm, deploy-configuration, release-version, release-files, release-images]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       packages: write
     concurrency:
-      group: release-${{ github.ref }}
+      group: release-${{ needs.source.outputs.tag }}
       cancel-in-progress: false
     env:
       VERSION: ${{ needs.release-version.outputs.version }}
       IMAGE_PREFIX: ${{ needs.release-version.outputs.image-prefix }}
       GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.source.outputs.tag }}
+      SOURCE_SHA: ${{ needs.source.outputs.sha }}
     steps:
       - name: Prepare or resume the draft release
         id: release
         run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' > "$RUNNER_TEMP/release-state"; then
-            if [[ "$(cat "$RUNNER_TEMP/release-state")" == false ]]; then
-              echo "Release $GITHUB_REF_NAME is already published."
-              echo "publish=false" >> "$GITHUB_OUTPUT"
-              exit 0
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)" = "$SOURCE_SHA"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > "$RUNNER_TEMP/release.json"; then
+            if jq -e '.isDraft' "$RUNNER_TEMP/release.json" >/dev/null; then
+              echo "mode=draft" >> "$GITHUB_OUTPUT"
+            elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              echo "mode=repair" >> "$GITHUB_OUTPUT"
+            else
+              echo "Release $TAG already published. Use manual dispatch to add missing files."
+              echo "mode=skip" >> "$GITHUB_OUTPUT"
             fi
           else
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes
+            echo "mode=draft" >> "$GITHUB_OUTPUT"
           fi
-          echo "publish=true" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
-        if: steps.release.outputs.publish == 'true'
+        if: steps.release.outputs.mode != 'skip'
         with:
           name: release-files
           path: dist/release
       - uses: actions/download-artifact@v8
-        if: steps.release.outputs.publish == 'true'
+        if: steps.release.outputs.mode == 'draft'
         with:
           pattern: release-image-*
           path: dist/images
           merge-multiple: true
       - name: Publish tested container images
-        if: steps.release.outputs.publish == 'true'
+        if: steps.release.outputs.mode == 'draft'
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for component in backend frontend agent local; do
@@ -322,8 +404,33 @@ jobs:
             docker image rm "$image"
           done
       - name: Publish GitHub release with checksums
-        if: steps.release.outputs.publish == 'true'
+        if: steps.release.outputs.mode == 'draft'
         run: |
           (cd dist/release && sha256sum -- * > SHA256SUMS)
-          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber dist/release/*
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/release/*
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+      - name: Add missing files to a published release
+        if: steps.release.outputs.mode == 'repair'
+        shell: bash
+        run: |
+          cd dist/release
+          existing="$RUNNER_TEMP/release.json"
+          missing=()
+          for file in *; do
+            if jq -e --arg name "$file" 'any(.assets[]; .name == $name)' "$existing" >/dev/null; then
+              # Hash the actual published bytes, which may differ from a fresh build.
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file" --clobber
+            else
+              missing+=("$file")
+            fi
+          done
+          manifest=SHA256SUMS
+          if jq -e 'any(.assets[]; .name == "SHA256SUMS")' "$existing" >/dev/null; then
+            if (( ! ${#missing[@]} )); then
+              exit 0
+            fi
+            manifest="SHA256SUMS-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          fi
+          sha256sum -- * > "$manifest"
+          missing+=("$manifest")
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "${missing[@]}"

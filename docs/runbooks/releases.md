@@ -38,8 +38,16 @@ policies must allow these operations.
 
 The workflow creates a draft release, pushes the tested images, uploads files
 and checksums, and publishes the draft. A retry can resume an unfinished draft.
-An already published release is skipped. Container package visibility is managed
-in GitHub Packages.
+A tag push skips an already published release. To retry a failed tag or fill missing
+release files, run **CI and releases** from `main` with the existing version tag in
+`release_tag`. All checks and builds use the tagged commit. A blank input runs CI only.
+
+For a published release, manual repair uploads only missing build artifacts and a
+missing `SHA256SUMS`. If a manifest already exists and new files are added, the
+workflow uploads a separate `SHA256SUMS-<run-id>-<attempt>` manifest. It uses the published bytes of existing files for the checksum
+manifest. Published assets and container tags are preserved. For a new release or
+a draft, the workflow also publishes the container images. Container package
+visibility is managed in GitHub Packages.
 
 Verify downloaded files using `sha256sum -c SHA256SUMS` from the directory
 containing the release assets.

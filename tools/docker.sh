@@ -62,6 +62,9 @@ if grep -q '^KVM_GID=' "$state/compose.env"; then
   args+=(-f "$root/deploy/compose.local.kvm.yaml")
 fi
 if [[ -f "$state/keycloak/virtbyte-realm.json" ]]; then
+  if [[ -f "$state/keycloak.env" ]]; then
+    args+=(--env-file "$state/keycloak.env")
+  fi
   args+=(-f "$root/deploy/compose.local.oidc.yaml")
 fi
 if [[ -d "$state/ceph" ]]; then

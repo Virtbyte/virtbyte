@@ -120,8 +120,14 @@ Removing containers never stops a VM.
 
 - **Keycloak OIDC (`deploy/compose.local.oidc.yaml`):** run `uv run python tools/keycloak_dev.py`
   once after `tools/docker.sh init` to create `.local/docker/keycloak/virtbyte-realm.json` and
-  `.local/docker/keycloak-credentials.json`. Subsequent `tools/docker.sh` calls include the
-  Keycloak container and switch the backend to OIDC mode automatically.
+  `.local/docker/keycloak-credentials.json` for the operator and viewer accounts. The script
+  also creates `.local/docker/keycloak.env` with a random Keycloak bootstrap administrator
+  password and a separate CSRF secret. Keep all three files private. Subsequent
+  `tools/docker.sh` calls load the secrets and enable OIDC automatically.
+  For an existing realm created before `keycloak.env` was introduced, rotate the administrator
+  password in Keycloak and supply `KEYCLOAK_ADMIN_PASSWORD` and `VIRTBYTE_CSRF_SECRET`
+  through the shell or a private `keycloak.env` file. Changing the bootstrap password alone
+  leaves an existing administrator account's password in effect.
 - **Ceph config (`deploy/compose.local.ceph.yaml`):** place `ceph.conf` and a read-only
   keyring under `.local/docker/ceph/`; `tools/docker.sh` mounts it read-only into `agent` at
   `/etc/ceph`.

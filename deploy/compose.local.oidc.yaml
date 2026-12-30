@@ -14,7 +14,7 @@ services:
       - --http-port=${KEYCLOAK_PORT:-8180}
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-dev-admin-password}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD or load keycloak.env}
     volumes:
       - "../.local/docker/keycloak:/opt/keycloak/data/import:ro,z"
 
@@ -23,7 +23,7 @@ services:
       VIRTBYTE_AUTH_MODE: oidc
       VIRTBYTE_OIDC_ISSUER: "http://127.0.0.1:${KEYCLOAK_PORT:-8180}/realms/virtbyte"
       VIRTBYTE_OIDC_CLIENT_ID: virtbyte
-      VIRTBYTE_CSRF_SECRET: "${VIRTBYTE_CSRF_SECRET:-dev-local-csrf-secret-change-me}"
+      VIRTBYTE_CSRF_SECRET: "${VIRTBYTE_CSRF_SECRET:?Set VIRTBYTE_CSRF_SECRET or load keycloak.env}"
     depends_on:
       keycloak:
         condition: service_started

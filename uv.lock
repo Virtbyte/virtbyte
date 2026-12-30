@@ -630,15 +630,15 @@ wheels = [
 
 [[package]]
 name = "libvirtpy"
-version = "0.3.0"
+version = "0.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
     { name = "pydantic-xml", extra = ["lxml"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fe/9e/e99e0dfc0786f3d5a420e960ed394aff517a36c3f9f1b6f4ab0235e20706/libvirtpy-0.3.0.tar.gz", hash = "sha256:b30c6be418af4df49f6fad4f3c4653b40eb8e428a6ae497611a9bbc53f0b628e", size = 479063, upload-time = "2026-12-14T14:33:21.792Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d1/3a/02cb552d2fb9185654cbdce3ee77c1b4f98ee25414c1a1d71404e39433ff/libvirtpy-0.3.1.tar.gz", hash = "sha256:18f7e51e955199eceb1776cf3e16e84f4666b57bf822cf8e28166c99a81bbc01", size = 480287, upload-time = "2026-12-30T10:02:51.842Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5c/11/a78566e168f1bf8d2d2afc1cb7d7edb0ab62fe3602c8dc3d80d5d46dafcd/libvirtpy-0.3.0-py3-none-any.whl", hash = "sha256:399d1c5be9219ea8651719a523258be879ea77ff9141bc836a6bd0c5b630d302", size = 382841, upload-time = "2026-12-14T14:33:20.293Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/90/9a95fa0e35a86f80223d81962da4499a47cea59f9529affc868e944f2e35/libvirtpy-0.3.1-py3-none-any.whl", hash = "sha256:c6dd07418df81066a3ea3b231605d5a487449b6d751a535f203f2f1e6df7a4b4", size = 382917, upload-time = "2026-12-30T10:02:50.471Z" },
 ]
 
 [[package]]
@@ -1337,7 +1337,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
-    { name = "libvirtpy", specifier = ">=0.3.0" },
+    { name = "libvirtpy", specifier = ">=0.3.1" },
     { name = "psutil", specifier = ">=7.2.2" },
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "uvicorn", specifier = ">=0.32" },

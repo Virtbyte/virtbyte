@@ -108,6 +108,35 @@ def test_keycloak_dev_main_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyP
     creds = json.loads((docker_dir / "keycloak-credentials.json").read_text(encoding="utf-8"))
     assert realm["clients"][0]["webOrigins"] == ["http://localhost:9090"]
     assert set(creds) == {"operator", "viewer"}
+    secrets_file = docker_dir / "keycloak.env"
+    secrets = dict(line.split("=", 1) for line in secrets_file.read_text().splitlines())
+    assert set(secrets) == {"KEYCLOAK_ADMIN_PASSWORD", "VIRTBYTE_CSRF_SECRET"}
+    assert len(set(secrets.values()) | set(creds.values())) == 4
+    for path in (secrets_file, docker_dir / "keycloak-credentials.json", docker_dir / "keycloak/virtbyte-realm.json"):
+        assert path.stat().st_mode & 0o777 == 0o600
 
     with pytest.raises(SystemExit, match="Keycloak import already exists"):
         keycloak_dev.main()
+
+
+@pytest.mark.parametrize("filename", ["keycloak-credentials.json", "keycloak.env"])
+@pytest.mark.parametrize("symlink", [False, True])
+def test_keycloak_refuses_existing_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filename: str, symlink: bool
+) -> None:
+    monkeypatch.setattr(keycloak_dev, "ROOT", tmp_path)
+    state = tmp_path / ".local/docker"
+    state.mkdir(parents=True)
+    (state / "compose.env").touch()
+    path = state / filename
+    original = tmp_path / "existing" if symlink else path
+    original.write_text("unchanged", encoding="utf-8")
+    if symlink:
+        path.symlink_to(original)
+
+    with pytest.raises(SystemExit, match="Refusing to replace"):
+        keycloak_dev.main()
+
+    assert original.read_text(encoding="utf-8") == "unchanged"
+    assert path.is_symlink() == symlink
+    assert set(state.iterdir()) == {state / "compose.env", path}
