@@ -29,7 +29,7 @@ COPY --from=frontend-build /src/frontend/out /usr/share/nginx/html
 ENV VIRTBYTE_BACKEND_UPSTREAM=backend:8000
 EXPOSE 80
 
-FROM python:3.14-slim AS python-uv
+FROM python:3.15-slim AS python-uv
 RUN pip install --no-cache-dir uv
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /src
@@ -45,7 +45,7 @@ RUN uv sync --frozen --no-dev --package virtbyte-agent --no-editable
 FROM python-uv AS build
 RUN uv sync --frozen --no-dev --all-packages --no-editable
 
-FROM python:3.14-slim AS backend-runtime
+FROM python:3.15-slim AS backend-runtime
 LABEL org.opencontainers.image.licenses="MIT"
 COPY LICENSE /usr/share/licenses/virtbyte/LICENSE
 # qemu-img and bubblewrap validate uploaded images in a sandbox, xorriso builds
@@ -63,7 +63,7 @@ USER 10001
 WORKDIR /var/lib/virtbyte
 CMD ["virtbyte-backend", "serve"]
 
-FROM python:3.14-slim AS agent-runtime
+FROM python:3.15-slim AS agent-runtime
 LABEL org.opencontainers.image.licenses="MIT"
 COPY LICENSE /usr/share/licenses/virtbyte/LICENSE
 # qemu-img validates pool images on-host, xorriso builds cloud-init media, and util-linux provides host runtime tools.
