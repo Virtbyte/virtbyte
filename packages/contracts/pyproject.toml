@@ -1,6 +1,6 @@
 [project]
 name = "virtbyte-contracts"
-version = "0.1.0"
+version = "0.2.0"
 description = "Shared wire models between backend and agent"
 requires-python = ">=3.14"
 license = "MIT"

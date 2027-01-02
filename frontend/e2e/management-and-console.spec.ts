@@ -1,6 +1,82 @@
 import { expect, test } from "@playwright/test";
 import { createInitialMockState, HELD_TASK_ID, installMockControlPlane, openSection, PROJECT_ID, RUNNING_VM_ID, STOPPED_VM_ID, submitMutation } from "./fixtures";
 
+for (const decision of ["accept", "repair", "stale"]) {
+  test(`handles power drift with a ${decision} observation decision`, async ({ page }) => {
+    const state = createInitialMockState();
+    const changed = Date.now() - 10_000;
+    Object.assign(state.vms[0], {
+      desired_power: "running",
+      stale: decision === "stale",
+      drift_kind: "POWER_MISMATCH",
+      power_drift: {
+        observed_at_unix_ms: Date.now(),
+        state_changed_at_unix_ms: changed,
+        last_task_kind: "force_reboot",
+        last_task_at_unix_ms: changed - 1000,
+      },
+    });
+    await installMockControlPlane(page, state);
+    await page.goto("/");
+    await openSection(page, "Workloads");
+    await page.getByRole("row", { name: /app-stopped/ }).getByRole("button", { name: "Manage" }).click();
+    await page.getByRole("menuitem", { name: "VM details" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText(/Force reboot ·/)).toBeVisible();
+    await expect(dialog.getByText("Last host observation")).toBeVisible();
+    const start = dialog.getByRole("button", { name: "Start VM" });
+    const keep = dialog.getByRole("button", { name: "Keep stopped" });
+    if (decision === "stale") {
+      await expect(start).toBeDisabled();
+      await expect(keep).toBeDisabled();
+      return;
+    }
+    const url = `/api/v1/projects/${PROJECT_ID}/vms/${STOPPED_VM_ID}/power-drift`;
+    await submitMutation(page, decision === "accept" ? keep : start, url);
+    const call = state.calls.find((entry) => entry.pathname === url);
+    expect(call?.headers["idempotency-key"]).toBeTruthy();
+    expect(call?.body).toEqual({ decision, expected_generation: 4, observed_state: "stopped", state_changed_at_unix_ms: changed });
+    if (decision === "accept") {
+      await expect(keep).toHaveCount(0);
+    } else {
+      await expect(start).toBeDisabled();
+    }
+  });
+}
+
+test("recovers a new VM and displays the isolated drill report", async ({ page }) => {
+  const state = createInitialMockState();
+  await installMockControlPlane(page, state);
+  await page.goto("/");
+  await openSection(page, "Workloads");
+  await page.getByRole("row", { name: /app-stopped/ }).getByRole("button", { name: "Manage" }).click();
+  await page.getByRole("menuitem", { name: "Backups & schedules" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("#backup-name").fill("nightly");
+  await dialog.getByRole("button", { name: "Export backup" }).click();
+  const restore = dialog.getByRole("button", { name: "Restore as new", exact: true });
+  await restore.click();
+  const form = dialog.locator("form").filter({ has: page.locator("#recovery-name") });
+  await form.getByLabel("New VM name").fill("recovered-app");
+  const url = `/api/v1/projects/${PROJECT_ID}/vms/${STOPPED_VM_ID}/backups/${state.backups[0].id}/recover`;
+  await submitMutation(page, form.getByRole("button", { name: "Restore as new" }), url);
+  await expect(form).toBeHidden();
+
+  await dialog.getByRole("button", { name: "Run recovery drill" }).click();
+  const drillForm = dialog.locator("form").filter({ hasText: "Boot a temporary VM" });
+  await submitMutation(page, drillForm.getByRole("button", { name: "Run recovery drill" }), url);
+  await expect(dialog.getByText("Archive verified")).toBeVisible();
+  await expect(dialog.getByText("VM started")).toBeVisible();
+  await expect(dialog.getByText("Guest agent answered")).toBeVisible();
+  await expect(dialog.getByText("Last drill · 4.2 s")).toBeVisible();
+  const calls = state.calls.filter((call) => call.pathname === url);
+  expect(calls.map((call) => call.body)).toMatchObject([
+    { name: "recovered-app", drill: false },
+    { name: null, drill: true },
+  ]);
+  expect(calls[0].headers["idempotency-key"]).not.toEqual(calls[1].headers["idempotency-key"]);
+});
+
 test("manages stopped VM: snapshots, backups, configure idempotent retry, force-stop, and delete", async ({ page }) => {
   const state = createInitialMockState();
   state.configureFailOnce = true;

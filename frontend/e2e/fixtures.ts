@@ -705,7 +705,7 @@ export async function installMockControlPlane(page: Page, state: MockState): Pro
           replicas: [{
             id: HA_REPLICA_ID,
             hostname: "backend-e2e-01",
-            version: "0.1.0",
+            version: "0.2.0",
             started_at_unix_ms: now,
             last_heartbeat_at_unix_ms: now,
           }],
@@ -1197,6 +1197,23 @@ export async function installMockControlPlane(page: Page, state: MockState): Pro
       );
     }
 
+    if (pathname.includes("/backups/") && pathname.endsWith("/recover")) {
+      const backupId = pathname.split("/")[8];
+      const backup = state.backups.find((item) => item.id === backupId);
+      if (!backup) return fulfillJson(route, { detail: "Backup not found" }, 404);
+      const body = request.postDataJSON() as Record<string, unknown>;
+      if (body.drill) {
+        backup.last_drill = { archive_verified: true, booted: true, guest_agent: true, elapsed_ms: 4200 };
+      }
+      return fulfillJson(route, {
+        vm_id: "01900000-0000-7000-8000-000000000205",
+        backup_id: backupId,
+        task_id: "01900000-0000-7000-8000-000000000206",
+        task_url: "/tasks/recover",
+        replayed: false,
+      }, 202);
+    }
+
     if (pathname.includes("/backups/") && pathname.endsWith("/restore")) {
       const backupId = pathname.split("/")[8];
       return fulfillJson(
@@ -1204,6 +1221,21 @@ export async function installMockControlPlane(page: Page, state: MockState): Pro
         { vm_id: STOPPED_VM_ID, backup_id: backupId, task_id: "01900000-0000-7000-8000-000000000204", task_url: "/tasks/bak-res", replayed: false },
         202
       );
+    }
+
+    if (pathname.endsWith("/power-drift")) {
+      const vm = state.vms.find((item) => item.id === pathname.split("/")[6]);
+      if (!vm) return fulfillJson(route, { detail: "VM not found" }, 404);
+      const { decision } = request.postDataJSON();
+      vm.generation = Number(vm.generation) + 1;
+      if (decision === "accept") {
+        vm.desired_power = vm.observed_state;
+        vm.drift_kind = null;
+        vm.power_drift = null;
+        return fulfillJson(route, { generation: vm.generation, task: null });
+      }
+      vm.active_task_id = HELD_TASK_ID;
+      return fulfillJson(route, { generation: vm.generation, task: { task_id: HELD_TASK_ID, replayed: false } });
     }
 
     if (pathname.endsWith("/actions") || pathname.endsWith("/force-reboot") || pathname.endsWith("/iso/attach")) {

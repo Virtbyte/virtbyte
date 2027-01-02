@@ -207,6 +207,7 @@ def test_journal_disk_reservation_and_cleanup_fencing(tmp_path: Path) -> None:
             capacity_bytes=1 << 30,
         )
 
+        assert journal.reserve_attached_disks(vm1, uuid4(), []) is None
         # Duplicate id/volume validation
         assert journal.reserve_attached_disks(vm1, uuid4(), [d1, d1]) is not None
         d1_dup_vol = d1.model_copy(update={"disk_id": uuid4()})
@@ -220,6 +221,11 @@ def test_journal_disk_reservation_and_cleanup_fencing(tmp_path: Path) -> None:
         assert journal.reserve_attached_disks(vm1, uuid4(), [d1_ep2, d2_ep2]) is None
         journal.confirm_attached_disks(vm1, [d1_ep2])
         assert journal.is_cleanup_fenced(d1.source_vm_id) is True
+
+        changed_source = d1_ep2.model_copy(update={"source_vm_id": uuid4()})
+        assert "identity mismatch" in (journal.reserve_attached_disks(vm1, uuid4(), [changed_source]) or "")
+        assert "different disk identity" in (journal.reserve_attached_disks(vm2, uuid4(), [d1_dup_vol]) or "")
+        assert "stale attachment epoch" in (journal.reserve_attached_disks(vm1, uuid4(), [d1]) or "")
 
         # Second VM cannot steal d1 while attached to vm1
         assert journal.reserve_attached_disks(vm2, uuid4(), [d1_ep2]) is not None

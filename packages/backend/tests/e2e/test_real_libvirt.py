@@ -421,6 +421,8 @@ async def test_real_libvirt_provision_configure_snapshot_backup_and_retain_clean
         assert backups[0]["checksums"]
         assert (chain.backup_dir / backup_id).is_dir()
 
+        await _recover_copy(chain, vm_id, backup_id)
+
         vm_before_restore = (await chain.backend.browser.get(f"{PROJECT_BASE}/vms/{vm_id}")).json()
         restore_req = await chain.backend.post(
             f"{PROJECT_BASE}/vms/{vm_id}/backups/{backup_id}/restore",
@@ -454,8 +456,9 @@ async def test_real_libvirt_provision_configure_snapshot_backup_and_retain_clean
         await chain.settle()
 
         disks = (await chain.backend.browser.get(f"{PROJECT_BASE}/disks")).json()["items"]
-        assert len(disks) == 2
-        assert all(disk["state"] == "RETAINED" for disk in disks)
+        original_disks = [disk for disk in disks if disk["vm_id"] == str(vm_id)]
+        assert len(original_disks) == 2
+        assert all(disk["state"] == "RETAINED" for disk in original_disks)
         assert (real_host.pool_dir / f"virtbyte-{vm_id}-root.qcow2").is_file()
 
         vm_tombstone = (await chain.backend.browser.get(f"{PROJECT_BASE}/vms/{vm_id}")).json()
@@ -792,3 +795,42 @@ async def test_real_browser_iso_read_only_relay_and_eject(
         assert [disk.boot for disk in restored.devices.disks] == original_device_boot
         disk = next(d for d in restored.devices.disks if d.target and d.target.dev == ISO_TARGET)
         assert isinstance(disk, FileDisk) and (disk.source is None or not disk.source.file)
+
+
+async def _recover_copy(chain: RealChain, source_id: UUID, backup_id: str) -> None:
+    """
+    Recover two disks into a new isolated definition and remove the copy via the normal delete path.
+
+    :param chain: Enrolled backend and real libvirt host.
+    :param source_id: Source VM.
+    :param backup_id: Completed archive.
+    """
+    source = (await chain.backend.browser.get(f"{PROJECT_BASE}/vms/{source_id}")).json()
+    response = await chain.backend.post(
+        f"{PROJECT_BASE}/vms/{source_id}/backups/{backup_id}/recover",
+        {"name": "recovered-real", "expected_generation": source["generation"]},
+        headers=key(),
+    )
+    assert response.status_code == 202, response.text
+    target_id = response.json()["vm_id"]
+    await chain.settle()
+    task = (await chain.backend.browser.get(response.json()["task_url"])).json()
+    assert task["status"] == "SUCCEEDED", task
+
+    await chain.poll()
+    target = (await chain.backend.browser.get(f"{PROJECT_BASE}/vms/{target_id}")).json()
+    domain = await chain.host.client.lookup_domain(UUID(target["libvirt_uuid"]))
+    assert domain.devices is not None and not domain.devices.interfaces
+    assert not await chain.host.client.is_domain_active(domain)
+    for suffix in ("root", "data1"):
+        assert (chain.host.pool_dir / f"virtbyte-{target_id}-{suffix}.qcow2").is_file()
+        assert (chain.host.pool_dir / f"virtbyte-{source_id}-{suffix}.qcow2").is_file()
+
+    deleted = await chain.backend.post(
+        f"{PROJECT_BASE}/vms/{target_id}/delete",
+        {"confirmation_name": "recovered-real", "disks": "delete_owned", "expected_generation": target["generation"]},
+        headers=key(),
+    )
+    assert deleted.status_code == 202, deleted.text
+    await chain.settle()
+    assert not (chain.host.pool_dir / f"virtbyte-{target_id}-root.qcow2").exists()

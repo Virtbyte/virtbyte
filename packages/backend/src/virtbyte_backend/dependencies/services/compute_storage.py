@@ -25,7 +25,6 @@ from virtbyte_backend.domain.freshness import FreshnessPolicy
 from virtbyte_backend.integrations.agent import AgentClient
 from virtbyte_backend.integrations.image_store import ImageStore
 from virtbyte_backend.services.admission import Admission
-from virtbyte_backend.services.backups import BackupService
 from virtbyte_backend.services.compute import ComputeService
 from virtbyte_backend.services.console import ConsoleService
 from virtbyte_backend.services.console_relay import ConsoleRelay
@@ -47,7 +46,6 @@ from virtbyte_backend.settings import BackendSettings
 
 __all__ = [
     "get_admission",
-    "get_backup_service",
     "get_compute_service",
     "get_console_relay",
     "get_console_service",
@@ -172,23 +170,6 @@ def get_snapshot_service(
     :param clock: the source of the current time.
     """
     return SnapshotService(session, admission, management, clock)
-
-
-def get_backup_service(
-    session: Annotated[AsyncSession, Depends(get_db_session, scope="function")],
-    admission: Annotated[Admission, Depends(get_admission)],
-    management: Annotated[ManagementService, Depends(get_management_service)],
-    clock: Annotated[Clock, Depends(get_clock)],
-) -> BackupService:
-    """
-    Build the VM backup and schedule service.
-
-    :param session: request database session.
-    :param admission: VM locking, node readiness and task queueing helpers.
-    :param management: stopped-guest verification.
-    :param clock: source of current UTC time.
-    """
-    return BackupService(session, admission, management, clock)
 
 
 def get_networking_service(

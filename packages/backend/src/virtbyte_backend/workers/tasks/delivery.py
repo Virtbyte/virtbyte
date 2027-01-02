@@ -316,6 +316,12 @@ def invalid_answer(task: OperationTask, response: CommandResponse | None) -> str
     if kind in (CommandKind.DELETE, CommandKind.CLEANUP, CommandKind.BACKUP_DELETE):
         return None
 
+    if kind is CommandKind.BACKUP_RECOVER and task.command["recovery"]["drill"]:
+        report = response.recovery_report
+        verified = report is not None and report.archive_verified and report.booted and report.guest_agent
+        if not verified:
+            return "the agent did not confirm the recovery drill"
+
     snap = task.command.get("snapshot") if isinstance(task.command, dict) else None
     live_snapshot = bool(snap.get("live")) if isinstance(snap, dict) else False
     move = task.command.get("disk_move") if isinstance(task.command, dict) else None

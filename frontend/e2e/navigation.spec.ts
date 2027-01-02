@@ -1,5 +1,12 @@
 import { expect, test } from "@playwright/test";
-import { createInitialMockState, installMockControlPlane, openSection } from "./fixtures";
+import {
+  createInitialMockState,
+  installMockControlPlane,
+  openSection,
+  PROJECT_ID,
+  STOPPED_VM_ID,
+  submitMutation,
+} from "./fixtures";
 
 const ALL_SECTIONS = [
   "Overview",
@@ -118,17 +125,33 @@ test("grants and revokes per-object ACLs in Project access & ACLs", async ({ pag
 
   const dialog = page.getByRole("dialog", { name: "Grant object ACL" });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole("combobox", { name: "Target user" }).click();
-  await page.getByRole("option", { name: /Dana Scully/ }).click();
-  await dialog.getByRole("combobox", { name: "Custom role" }).click();
-  await page.getByRole("option", { name: "snapshot-operator" }).click();
-  await dialog.getByRole("button", { name: "Grant ACL" }).click();
+  for (const [field, choice] of [
+    ["Target user", "Dana Scully"],
+    ["Custom role", "snapshot-operator"],
+    ["Target resource", "app-stopped"],
+  ]) {
+    const trigger = dialog.getByRole("combobox", { name: field });
+    await trigger.click();
+    const picker = page.getByRole("dialog", { name: field, exact: true });
+    await picker.getByRole("option", { name: choice }).click();
+    await expect(picker).toBeHidden();
+    await expect(trigger).toContainText(choice);
+  }
 
-  await expect(page.getByText("Dana Scully")).toBeVisible();
-  await expect(page.getByText("snapshot-operator")).toBeVisible();
-  await expect(page.getByText("app-stopped")).toBeVisible();
+  const aclPath = `/api/v1/projects/${PROJECT_ID}/acl`;
+  await submitMutation(page, dialog.getByRole("button", { name: "Grant ACL" }), aclPath);
+  await expect(dialog).toBeHidden();
+  expect(state.acls).toMatchObject([{
+    subject_user_id: state.users.find((user) => user.display_name === "Dana Scully")?.id,
+    role_id: state.roles.find((role) => role.name === "snapshot-operator")?.id,
+    resource_kind: "vm",
+    resource_id: STOPPED_VM_ID,
+  }]);
 
-  await page.getByRole("button", { name: /Revoke ACL/ }).click();
+  const row = page.getByRole("row").filter({ hasText: "Dana Scully" });
+  await expect(row.getByText("snapshot-operator", { exact: true })).toBeVisible();
+  await expect(row.getByText("app-stopped", { exact: true })).toBeVisible();
+  await submitMutation(page, row.getByRole("button", { name: /Revoke ACL/ }), `${aclPath}/${state.acls[0].id}`, "DELETE");
   await expect(page.getByText("No object ACL overrides")).toBeVisible();
 });
 

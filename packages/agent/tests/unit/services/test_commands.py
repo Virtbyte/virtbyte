@@ -253,6 +253,7 @@ async def test_dispatch_requires_the_correct_handler(kind: CommandKind, executor
         AsyncMock(), executor.journal, CommandPolicy(NODE), GuestHandlers(provisioner=provisioner, lifecycle=management)
     )
     names = {
+        CommandKind.BACKUP_RECOVER: "recover",
         CommandKind.DISK_MOVE: "move_disk",
         CommandKind.OVA_EXPORT: "export_ova",
         CommandKind.VM_CLONE: "clone_vm",
@@ -385,6 +386,8 @@ async def test_async_commands_run_independently_and_replay(
         busy = await executor.submit(command(CommandKind.SHUTDOWN, guest, 3))
         assert busy.response is not None and busy.response.stage == "agent-busy"
         assert (await asyncio.wait_for(executor.execute(other), 2)).outcome is CommandOutcome.SUCCEEDED
+        immediate = await executor.status(first.command_id)
+        assert immediate is not None and immediate.state == "executing"
         pending = await executor.status(first.command_id, 0.01)
         assert pending is not None and pending.state == "executing"
     finally:
@@ -432,3 +435,50 @@ async def test_force_reboot_respects_host_permission(executor: CommandExecutor, 
     result = await allowed.execute(command(CommandKind.FORCE_REBOOT, guest, 4))
     assert result.outcome is CommandOutcome.SUCCEEDED and result.stage == "force-rebooted"
     assert await client.get_domain_state(guest) is DomainState.RUNNING
+
+
+async def test_unconfirmed_start_is_retryable(executor: CommandExecutor, client: Client, guest: UUID) -> None:
+    """
+    Keep a start retryable when libvirt accepts the request but still reports a stopped guest.
+    """
+    await executor.execute(command(CommandKind.CLAIM, guest, 1))
+    client.forced_state = DomainState.SHUTOFF
+    start = command(CommandKind.START, guest, 2)
+    result = await executor.execute(start)
+    assert result.outcome is CommandOutcome.RETRYABLE
+    assert result.stage == "starting"
+    client.forced_state = None
+    assert (await executor.execute(start)).outcome is CommandOutcome.SUCCEEDED
+
+
+async def test_reboot_does_not_start_before_shutdown_completes(
+    executor: CommandExecutor, client: Client, guest: UUID
+) -> None:
+    """
+    Leave the restart marker unset while the guest ignores shutdown.
+    """
+    await executor.execute(command(CommandKind.CLAIM, guest, 1))
+    await executor.execute(command(CommandKind.START, guest, 2))
+    client.ignore_shutdown = True
+    reboot = command(CommandKind.REBOOT, guest, 3)
+    result = await executor.execute(reboot)
+    assert result.outcome is CommandOutcome.RETRYABLE
+    assert not executor.journal.restart_ready(reboot.command_id)
+    client.ignore_shutdown = False
+    assert (await executor.execute(reboot)).stage == "rebooted"
+
+
+async def test_unexpected_start_failure_releases_command_slot(
+    executor: CommandExecutor, client: Client, guest: UUID
+) -> None:
+    """
+    An unexpected driver failure leaves the command retryable and releases the VM slot.
+    """
+    await executor.execute(command(CommandKind.CLAIM, guest, 1))
+    client.start_error = RuntimeError("transport reset")
+    start = command(CommandKind.START, guest, 2)
+    result = await executor.execute(start)
+    assert result.outcome is CommandOutcome.RETRYABLE
+    assert result.stage == "agent-error"
+    client.start_error = None
+    assert (await executor.execute(start)).outcome is CommandOutcome.SUCCEEDED

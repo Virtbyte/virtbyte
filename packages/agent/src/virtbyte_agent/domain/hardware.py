@@ -147,6 +147,7 @@ class Layout:
     mac: str
     kvm: bool
     extra_interfaces: list[ExtraInterface] = field(default_factory=list)
+    isolated: bool = False
 
 
 def volume_names(vm_id: UUID, data_disks: int, *, seed: bool) -> list[str]:
@@ -564,6 +565,9 @@ def _interfaces(layout: Layout) -> list[Interface]:
     :param layout: the VM's layout.
     :return: The primary NIC followed by any extra NICs.
     """
+    if layout.isolated:
+        return []
+
     primary = ExtraInterface(
         network=layout.network,
         mac=layout.mac,

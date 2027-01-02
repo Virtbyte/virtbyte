@@ -27,7 +27,7 @@ TOKEN_PREFIX: Final[str] = "vb_"  # noqa: S105 - non-secret Bearer format prefix
 
 DEFAULT_ALARM_EVENT_LIMIT: Final = 100
 DEFAULT_METRIC_SAMPLE_LIMIT: Final = 120
-DEFAULT_REPLICA_VERSION: Final = "0.1.0"
+DEFAULT_REPLICA_VERSION: Final = "0.2.0"
 DEFAULT_SCHEDULED_TASK_LIMIT: Final = 50
 
 

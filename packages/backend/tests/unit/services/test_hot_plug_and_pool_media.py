@@ -16,13 +16,17 @@ from virtbyte_backend.db import Database
 from virtbyte_backend.domain.freshness import FreshnessPolicy
 from virtbyte_backend.domain.operation_context import OperationContext
 from virtbyte_backend.domain.storage_transfer import PoolDestination, ResourceAttribution, UploadStream
+from virtbyte_backend.domain.vm_ref import VmRef
 from virtbyte_backend.errors import (
     DiskNotFoundError,
+    ImageLimitError,
+    ImageProjectMissingError,
     ImageStateError,
     InvalidRequestError,
     NodeNotFoundError,
     NodeUnavailableError,
     OvaImportError,
+    PlacementRefusedError,
     ProjectNotFoundError,
     VmStateError,
 )
@@ -42,14 +46,17 @@ from virtbyte_backend.repositories.storage import StorageRepository
 from virtbyte_backend.repositories.vms import ManagedVmRepository
 from virtbyte_backend.schemas.images import ImageUrlPullRequest
 from virtbyte_backend.schemas.online_ops import (
+    DiskResizeRequest,
     HotPlugCpuMemRequest,
     HotPlugDiskAttachRequest,
     HotPlugDiskDetachRequest,
     HotPlugNicAttachRequest,
     HotPlugNicDetachRequest,
+    VmCloneRequest,
 )
 from virtbyte_backend.services.admission import Admission
 from virtbyte_backend.services.images.pool_media import ImagePoolLimits, PoolMediaCoordinator, safe_image_volume_name
+from virtbyte_backend.services.online_ops.disk_clone import DiskAndCloneCoordinator
 from virtbyte_backend.services.online_ops.hot_plug import HotPlugCoordinator
 from virtbyte_backend.services.online_ops.hot_plug_nics import HotPlugNicCoordinator
 from virtbyte_backend.services.provisioning import ProvisioningService
@@ -170,6 +177,20 @@ async def test_hot_plug_cpu_disk_and_nic_coordinators(database_url: str) -> None
             vms = ManagedVmRepository(session)
             storage = StorageRepository(session)
             hp = HotPlugCoordinator(admission, prov, vms, storage)
+            disks = DiskAndCloneCoordinator(admission, prov, vms, storage)
+            with pytest.raises(PlacementRefusedError, match="free space"):
+                await disks.resize_disk(
+                    project_id,
+                    vm_id,
+                    DiskResizeRequest(disk_id=root_disk_id, new_capacity_gib=500, expected_generation=1),
+                    context=OperationContext("op", "resize", "resize-oversize"),
+                )
+            with pytest.raises(PlacementRefusedError, match="pool"):
+                await disks.clone_vm(
+                    VmRef(project_id, vm_id),
+                    VmCloneRequest(name="clone", target_pool_id=uuid4(), expected_generation=1),
+                    context=OperationContext("op", "clone", "clone-missing-pool"),
+                )
             nic_hp = HotPlugNicCoordinator(admission, prov, storage)
 
             # hot_plug_cpu_mem refuses stopped VM
@@ -183,6 +204,13 @@ async def test_hot_plug_cpu_disk_and_nic_coordinators(database_url: str) -> None
 
             # hot_plug_cpu_mem on running VM (stub guest_state -> running)
             admission.guest_state = AsyncMock(return_value="running")  # type: ignore[method-assign]
+            with pytest.raises(PlacementRefusedError):
+                await hp.hot_plug_cpu_mem(
+                    project_id,
+                    vm_id,
+                    HotPlugCpuMemRequest(vcpus=4, memory_mib=65536, expected_generation=1),
+                    context=OperationContext("op", "r2", "hp-cpu-oversize"),
+                )
             res_cpu = await hp.hot_plug_cpu_mem(
                 project_id,
                 vm_id,
@@ -221,6 +249,13 @@ async def test_hot_plug_cpu_disk_and_nic_coordinators(database_url: str) -> None
                 context=OperationContext("op", "r3", "hp-disk-att"),
             )
             assert res_attach.replayed is False
+            attach_retry = await hp.attach_disk(
+                project_id,
+                vm_id,
+                HotPlugDiskAttachRequest(size_gib=5, expected_generation=2),
+                context=OperationContext("op", "r3", "hp-disk-att"),
+            )
+            assert attach_retry.replayed
 
         await _finish_task_and_attach_disk()
         async with db.transaction() as session:
@@ -241,6 +276,13 @@ async def test_hot_plug_cpu_disk_and_nic_coordinators(database_url: str) -> None
                 context=OperationContext("op", "r5", "hp-disk-det"),
             )
             assert res_det.replayed is False
+            detach_retry = await hp.detach_disk(
+                project_id,
+                vm_id,
+                HotPlugDiskDetachRequest(disk_id=data_disk_id, expected_generation=3),
+                context=OperationContext("op", "r5", "hp-disk-det"),
+            )
+            assert detach_retry.replayed
 
         await _finish_task_and_attach_disk()
         async with db.transaction() as session:
@@ -274,6 +316,20 @@ async def test_hot_plug_cpu_disk_and_nic_coordinators(database_url: str) -> None
                 context=OperationContext("op", "r8", "hp-nic-det"),
             )
             assert res_nic_det.replayed is False
+
+        await _finish_task_and_attach_disk()
+        async with db.transaction() as session:
+            admission = Admission(session, policy, clock)
+            prov = ProvisioningService(session, admission, PlacementPolicy(freshness=policy, require_kvm=False), clock)
+            disks = DiskAndCloneCoordinator(admission, prov, ManagedVmRepository(session), StorageRepository(session))
+            resize = DiskResizeRequest(disk_id=root_disk_id, new_capacity_gib=15, expected_generation=6)
+            ctx = OperationContext("op", "resize", "resize-root")
+            assert not (await disks.resize_disk(project_id, vm_id, resize, context=ctx)).replayed
+            assert (await disks.resize_disk(project_id, vm_id, resize, context=ctx)).replayed
+            clone = VmCloneRequest(name="clone", expected_generation=7)
+            ctx = OperationContext("op", "clone", "clone-root")
+            assert not (await disks.clone_vm(VmRef(project_id, vm_id), clone, context=ctx)).replayed
+            assert (await disks.clone_vm(VmRef(project_id, vm_id), clone, context=ctx)).replayed
     finally:
         await db.dispose()
 
@@ -352,14 +408,27 @@ async def test_pool_media_coordinator_paths(database_url: str) -> None:
             with pytest.raises(ImageStateError):
                 await pm.upload_image(img, UploadStream(declared_bytes=3, chunks=_chunks()))
 
-            pulled = await pm.pull_image(
-                project_id,
-                ImageUrlPullRequest(
-                    name="Jammy", node_id=node_id, pool_uuid=pool_uuid, source_url="https://example.com/u.qcow2"
-                ),
-                attribution=ResourceAttribution("op", None),
-                limits=ImagePoolLimits(max_versions=5, max_reserved_bytes=1 << 30),
+            pull = ImageUrlPullRequest(
+                name="Jammy", node_id=node_id, pool_uuid=pool_uuid, source_url="https://example.com/u.qcow2"
             )
+            attribution = ResourceAttribution("op", None)
+            limits = ImagePoolLimits(max_versions=5, max_reserved_bytes=1 << 40)
+            with pytest.raises(ImageProjectMissingError):
+                await pm.pull_image(uuid4(), pull, attribution=attribution, limits=limits)
+            with pytest.raises(ImageLimitError, match="versions"):
+                await pm.pull_image(project_id, pull, attribution=attribution, limits=ImagePoolLimits(1, 1 << 40))
+            with pytest.raises(ImageLimitError, match="reserved bytes"):
+                await pm.pull_image(
+                    project_id,
+                    pull.model_copy(update={"expected_bytes": 4}),
+                    attribution=attribution,
+                    limits=ImagePoolLimits(5, 3),
+                )
+            agents.pull_pool_volume_from_url.side_effect = AgentError("remote volume refused")
+            with pytest.raises(InvalidRequestError, match="remote volume refused"):
+                await pm.pull_image(project_id, pull, attribution=attribution, limits=limits)
+            agents.pull_pool_volume_from_url.side_effect = None
+            pulled = await pm.pull_image(project_id, pull, attribution=attribution, limits=limits)
             assert pulled.state == "READY"
             await pm.delete_image(img)
 
@@ -390,6 +459,22 @@ async def test_pool_media_coordinator_paths(database_url: str) -> None:
             img2 = await session.get(ImageVersion, img.id)
             assert img2 is not None
             img2.state = "UPLOADING"
+            await pm_none.delete_image(img2)
+            with pytest.raises(NodeUnavailableError):
+                await pm_none.pull_image(project_id, pull, attribution=attribution, limits=limits)
+            with pytest.raises(NodeUnavailableError):
+                await pm_none.import_ova(
+                    project_id,
+                    PoolDestination(node_id=node_id, pool_uuid=pool_uuid),
+                    UploadStream(declared_bytes=3, chunks=_chunks()),
+                )
+            node = await session.get(Node, node_id)
+            assert node is not None
+            node.revoked = True
+            with pytest.raises(NodeUnavailableError):
+                await PoolMediaCoordinator(session, agents).upload_image(
+                    img2, UploadStream(declared_bytes=3, chunks=_chunks())
+                )
             with pytest.raises(NodeUnavailableError):
                 await pm_none.upload_image(img2, UploadStream(declared_bytes=3, chunks=_chunks()))
             with pytest.raises(NodeNotFoundError):

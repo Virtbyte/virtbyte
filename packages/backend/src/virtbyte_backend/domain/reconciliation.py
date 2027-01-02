@@ -5,7 +5,15 @@ Pure domain decisions for desired-vs-observed VM drift detection and safe repair
 from dataclasses import dataclass
 from enum import StrEnum
 
-__all__ = ["DesiredVmState", "DriftKind", "ObservedVmState", "ReconcileAssessment", "RepairAction", "assess_vm_drift"]
+__all__ = [
+    "DesiredVmState",
+    "DriftKind",
+    "ObservedVmState",
+    "ReconcileAssessment",
+    "RepairAction",
+    "assess_vm_drift",
+    "power_assessment",
+]
 
 
 class DriftKind(StrEnum):
@@ -105,7 +113,7 @@ def assess_vm_drift(
             "managed domain is missing from fresh hypervisor scan",
         )
 
-    power = _power_assessment(desired.power, observed.state)
+    power = power_assessment(desired.power, observed.state)
     if power is not None:
         return power
 
@@ -121,7 +129,7 @@ def assess_vm_drift(
     return ReconcileAssessment(None, RepairAction.NONE, False)
 
 
-def _power_assessment(desired_power: str, observed_state: str) -> ReconcileAssessment | None:
+def power_assessment(desired_power: str, observed_state: str) -> ReconcileAssessment | None:
     """
     Detect desired-vs-observed power state divergence.
 

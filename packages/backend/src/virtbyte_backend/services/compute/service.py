@@ -11,6 +11,7 @@ from virtbyte_backend.domain.compute import fingerprint
 from virtbyte_backend.domain.freshness import FreshnessPolicy
 from virtbyte_backend.domain.list_queries import MAX_PAGE_SIZE, ManagedVmQuery
 from virtbyte_backend.domain.operation_context import OperationContext
+from virtbyte_backend.domain.reconciliation import DriftKind
 from virtbyte_backend.domain.task_intent import PowerAction, TaskIntent
 from virtbyte_backend.domain.task_request import TaskRequest, VmReservation
 from virtbyte_backend.domain.vm_ref import VmRef
@@ -30,13 +31,14 @@ from virtbyte_backend.repositories.ownership import OwnershipRepository
 from virtbyte_backend.repositories.projects import ProjectRepository
 from virtbyte_backend.repositories.tasks import TaskRepository, new_task
 from virtbyte_backend.repositories.vms import ManagedVmRepository, VmView
-from virtbyte_backend.schemas.common import node_observation_stale
+from virtbyte_backend.schemas.common import node_observation_stale, unix_ms_or_none
 from virtbyte_backend.schemas.compute import (
     AdoptRequest,
     ComputeEventPage,
     ComputeEventView,
     ManagedVmPage,
     ManagedVmView,
+    PowerDriftView,
     TaskAccepted,
     TaskPage,
     TaskView,
@@ -246,7 +248,17 @@ class ComputeService:
             raise VmNotFoundError(str(vm_id))
 
         owner_names = await self._ownership.owner_display_names([view.vm.owner_user_id])
-        return self._view(view, owner_names=owner_names)
+        detail = self._view(view, owner_names=owner_names)
+        if view.vm.drift_kind == DriftKind.POWER_MISMATCH:
+            task = await self._tasks.last_power_task(vm_id)
+            detail.power_drift = PowerDriftView(
+                observed_at_unix_ms=unix_ms_or_none(view.node.hypervisor_received_at),
+                state_changed_at_unix_ms=unix_ms_or_none(view.guest.state_changed_at if view.guest else None),
+                last_task_kind=CommandKind(task.kind) if task else None,
+                last_task_at_unix_ms=unix_ms_or_none(task.updated_at if task else None),
+            )
+
+        return detail
 
     async def list_tasks(self, project_id: UUID, *, page: BackwardPageParams) -> TaskPage:
         """

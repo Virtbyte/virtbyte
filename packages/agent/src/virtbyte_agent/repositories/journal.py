@@ -35,6 +35,10 @@ CREATE TABLE IF NOT EXISTS commands (
     response TEXT,
     created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS recovery_progress (
+    command_id TEXT PRIMARY KEY,
+    report TEXT
+);
 CREATE TABLE IF NOT EXISTS restart_ready (
     command_id TEXT PRIMARY KEY
 );
@@ -167,6 +171,33 @@ class CommandJournal:
             return None
 
         return CommandResponse.model_validate_json(row[0])
+
+    def recovery_progress(self, command_id: UUID) -> tuple[bool, CommandResponse | None]:
+        """
+        Read the allocation marker and any drill result saved before cleanup.
+
+        :param command_id: Journaled recovery command.
+        """
+        with self._lock:
+            row = self._database.execute(
+                "SELECT report FROM recovery_progress WHERE command_id = ?", (str(command_id),)
+            ).fetchone()
+        if row is None:
+            return False, None
+        return True, CommandResponse.model_validate_json(row[0]) if row[0] else None
+
+    def record_recovery(self, command_id: UUID, report: CommandResponse | None = None) -> None:
+        """
+        Persist the allocation marker or the outcome that must survive a cleanup retry.
+
+        :param command_id: Journaled recovery command.
+        :param report: Finished drill response before removing its temporary resources.
+        """
+        with self._lock:
+            self._database.execute(
+                "INSERT OR REPLACE INTO recovery_progress VALUES (?, ?)",
+                (str(command_id), report.model_dump_json() if report else None),
+            )
 
     def restart_ready(self, command_id: UUID) -> bool:
         """
@@ -425,6 +456,7 @@ class CommandJournal:
         """
         if request.kind not in (
             CommandKind.CLAIM,
+            CommandKind.BACKUP_RECOVER,
             CommandKind.PROVISION,
             CommandKind.VM_CLONE,
             CommandKind.FT_CONFIGURE,

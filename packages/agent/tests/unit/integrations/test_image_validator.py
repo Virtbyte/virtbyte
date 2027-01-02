@@ -7,10 +7,12 @@ import hashlib
 import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
 
+from virtbyte_agent.integrations import image_validator
 from virtbyte_agent.integrations.image_validator import validate_and_normalize_image, validate_local_image
 
 pytestmark = pytest.mark.skipif(shutil.which("qemu-img") is None, reason="qemu-img is required")
@@ -54,3 +56,35 @@ async def test_empty_source_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(HTTPException) as error:
         await validate_local_image(source, tmp_path)
     assert error.value.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("geometry", "size", "detail"),
+    [(8192, 1, "geometry"), (4096, 0, "size limit")],
+)
+async def test_invalid_converted_artifact_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, geometry: int, size: int, detail: str
+) -> None:
+    """
+    Reject a converted disk whose geometry or output size is invalid and discard its workspace.
+    """
+    source = {"format": "qcow2", "virtual-size": 4096}
+    converted = {"format": "qcow2", "virtual-size": geometry}
+    inspect = AsyncMock(side_effect=[source, {}, converted, {}])
+    monkeypatch.setattr(image_validator, "_run_qemu_json", inspect)
+    monkeypatch.setattr(image_validator, "_run_qemu", AsyncMock())
+    monkeypatch.setattr(image_validator, "sha256_file", lambda _path: ("a" * 64, size))
+    with pytest.raises(HTTPException, match=detail):
+        await validate_and_normalize_image(parts(b"data"), 4, work_root=tmp_path)
+    assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
+
+
+async def test_missing_image_tool_fails_before_upload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Report missing host tooling as a service failure before creating a workspace.
+    """
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    with pytest.raises(HTTPException) as error:
+        await validate_and_normalize_image(parts(b"data"), 4, work_root=tmp_path)
+    assert error.value.status_code == 503
+    assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []

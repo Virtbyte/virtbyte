@@ -1,5 +1,5 @@
 """
-Independent pinned HTTP pools for command, observation and bulk traffic.
+Independent pinned HTTP pools for command, status, observation and bulk traffic.
 """
 
 import asyncio
@@ -13,7 +13,7 @@ from virtbyte_backend.integrations.agent.transport import PinnedTransport
 
 __all__ = ["OBSERVE_TRAFFIC", "AgentConnections", "Traffic", "TransportOptions"]
 
-type Traffic = Literal["observe", "control", "bulk"]
+type Traffic = Literal["observe", "control", "status", "events", "bulk"]
 OBSERVE_TRAFFIC: Final[Traffic] = "observe"
 
 
@@ -109,6 +109,9 @@ class AgentConnections:
         :return: New pinned HTTP client.
         """
         count = self._options.bulk_connections if traffic == "bulk" else self._options.rpc_connections
+        if traffic == "events":
+            count = 1
+
         limits = httpx.Limits(
             max_connections=count, max_keepalive_connections=count, keepalive_expiry=self._options.keep_alive
         )

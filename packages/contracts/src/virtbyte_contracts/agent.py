@@ -10,6 +10,7 @@ __all__ = [
     "BONDS_PATH",
     "CAPABILITY_ASYNC_COMMANDS",
     "CAPABILITY_BACKUP",
+    "CAPABILITY_BACKUP_RECOVERY",
     "CAPABILITY_CLEANUP",
     "CAPABILITY_CLOUD_INIT",
     "CAPABILITY_CONFIGURE",
@@ -105,6 +106,7 @@ CAPABILITY_RETAINED_DISKS: Final[str] = "vm-retained-disks-v1"
 CAPABILITY_SNAPSHOT: Final[str] = "vm-snapshot-v1"
 
 # VM disk backup export/restore to an agent backup store; needs its own host opt-in.
+CAPABILITY_BACKUP_RECOVERY: Final[str] = "vm-backup-recovery-v1"
 CAPABILITY_BACKUP: Final[str] = "vm-backup-v1"
 
 # Host virtual network (bridges, VLANs, NAT/isolated) & nwfilter security group management.

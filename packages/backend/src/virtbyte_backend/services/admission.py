@@ -105,6 +105,7 @@ class Admission:
 
         self.require_fresh(node)
         starts_guest = kind in (CommandKind.START, CommandKind.REBOOT, CommandKind.FORCE_REBOOT)
+        starts_guest = starts_guest or kind is CommandKind.BACKUP_RECOVER
         if starts_guest and node.maintenance:
             raise NodeUnavailableError("the node is in maintenance")
 

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from virtbyte_contracts.commands import (
+    BackupRecoverySpec,
     BackupSpec,
     CleanupSpec,
     CommandKind,
@@ -26,7 +27,8 @@ from virtbyte_contracts.commands import (
 __all__ = ["PowerAction", "TaskIntent"]
 
 type TaskPayload = (
-    BackupSpec
+    BackupRecoverySpec
+    | BackupSpec
     | CleanupSpec
     | ConfigureSpec
     | DeleteSpec

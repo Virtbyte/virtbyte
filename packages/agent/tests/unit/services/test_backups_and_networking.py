@@ -11,11 +11,12 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import httpx
+import pytest
 from libvirtpy.client import AsyncLibvirtClient
 from libvirtpy.client.testing import AsyncFakeTransport
 
 from virtbyte_agent.domain.hardware import ExtraInterface, Layout, Paths, build_domain
-from virtbyte_agent.integrations.backup_store import BackupStore
+from virtbyte_agent.integrations.backup_store import BackupError, BackupStore
 from virtbyte_agent.integrations.cloudinit import network_config
 from virtbyte_agent.lifespan import AgentComponents
 from virtbyte_agent.main import create_app
@@ -81,6 +82,7 @@ class _StreamingFakeClient(AsyncLibvirtClient):
     def __init__(self) -> None:
         super().__init__(AsyncFakeTransport())
         self.volumes: dict[str, bytes] = {}
+        self.uploads: list[str] = []
 
     async def download_pool_volume(  # type: ignore[override]
         self, pool: object, volume: object, offset: int = 0, length: int = 0, *, flags: int = 0
@@ -90,7 +92,110 @@ class _StreamingFakeClient(AsyncLibvirtClient):
     async def upload_pool_volume(  # type: ignore[override]
         self, pool: object, volume: object, offset: int = 0, length: int = 0, *, flags: int = 0
     ) -> _WriteStream:
+        self.uploads.append(str(volume))
         return _WriteStream(self.volumes, str(volume))
+
+
+@pytest.mark.parametrize(
+    ("payload", "checksum", "error"),
+    [
+        (b"bad!", hashlib.sha256(b"data").hexdigest(), "checksum mismatch"),
+        (None, hashlib.sha256(b"data").hexdigest(), "is missing"),
+        (b"data", None, "missing checksum"),
+        (b"", hashlib.sha256(b"").hexdigest(), "is empty"),
+        (b"data", hashlib.sha256(b"data").hexdigest(), None),
+    ],
+)
+async def test_restore_validates_all_disks_before_upload(
+    tmp_path: Path, payload: bytes | None, checksum: str | None, error: str | None
+) -> None:
+    """
+    Restore both volumes only when the entire disk set passes validation.
+    """
+    client = _StreamingFakeClient()
+    store = BackupStore(tmp_path)
+    backup_id = uuid4()
+    archive = store.directory_for(backup_id)
+    archive.mkdir()
+    root = BackupDiskSpec(
+        role="root",
+        slot=0,
+        storage_pool_uuid=POOL,
+        volume_name=f"virtbyte-{VM}-root.qcow2",
+        sha256=hashlib.sha256(b"root").hexdigest(),
+    )
+    data = BackupDiskSpec(
+        role="data",
+        slot=1,
+        storage_pool_uuid=POOL,
+        volume_name=f"virtbyte-{VM}-data1.qcow2",
+        sha256=checksum,
+    )
+    client.volumes = {root.volume_name: b"original root", data.volume_name: b"original data"}
+    original = client.volumes.copy()
+    (archive / root.volume_name).write_bytes(b"root")
+    if payload is not None:
+        (archive / data.volume_name).write_bytes(payload)
+
+    if error is None:
+        await store.restore_disks(client, backup_id, [root, data], verify_checksums=True)
+        assert client.uploads == [root.volume_name, data.volume_name]
+        assert client.volumes == {root.volume_name: b"root", data.volume_name: b"data"}
+        return
+
+    with pytest.raises(BackupError, match=error):
+        await store.restore_disks(client, backup_id, [root, data], verify_checksums=True)
+
+    assert client.uploads == []
+    assert client.volumes == original
+
+
+async def test_restore_uses_the_verified_file_after_path_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Keep the verified bytes even if an archive name is replaced as upload begins.
+    """
+    client = _StreamingFakeClient()
+    store = BackupStore(tmp_path)
+    backup_id = uuid4()
+    archive = store.directory_for(backup_id)
+    archive.mkdir()
+    disk = BackupDiskSpec(
+        role="root",
+        slot=0,
+        storage_pool_uuid=POOL,
+        volume_name=f"virtbyte-{VM}-root.qcow2",
+        sha256=hashlib.sha256(b"original").hexdigest(),
+    )
+    path = archive / disk.volume_name
+    path.write_bytes(b"original")
+    replacement = archive / "replacement"
+    replacement.write_bytes(b"tampered")
+    upload = client.upload_pool_volume
+
+    async def replace_before_upload(pool: object, volume: object, offset: int, length: int) -> _WriteStream:
+        replacement.replace(path)
+        return await upload(pool, volume, offset, length)
+
+    monkeypatch.setattr(client, "upload_pool_volume", replace_before_upload)
+    await store.restore_disks(client, backup_id, [disk], verify_checksums=True)
+    assert client.volumes[disk.volume_name] == b"original"
+
+
+async def test_restore_requires_an_archive_and_disk_list(tmp_path: Path) -> None:
+    """
+    Reject empty restore requests and missing backups without writing any volumes.
+    """
+    client = _StreamingFakeClient()
+    store = BackupStore(tmp_path)
+    backup_id = uuid4()
+    with pytest.raises(BackupError, match="missing on this host"):
+        await store.restore_disks(client, backup_id, [], verify_checksums=True)
+    store.directory_for(backup_id).mkdir()
+    with pytest.raises(BackupError, match="at least one disk"):
+        await store.restore_disks(client, backup_id, [], verify_checksums=True)
+    assert not client.uploads
 
 
 async def test_backup_store_and_lifecycle_export_verify_restore_and_delete(tmp_path: Path) -> None:

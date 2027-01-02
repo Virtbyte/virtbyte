@@ -1,7 +1,7 @@
 name: virtbyte-control-plane
 arch: ${VIRTBYTE_ARCH:-amd64}
 platform: linux
-version: ${VIRTBYTE_VERSION:-0.1.0}
+version: ${VIRTBYTE_VERSION:-0.2.0}
 license: MIT
 homepage: https://github.com/SupremeCommanderTwo/virtbyte
 section: admin

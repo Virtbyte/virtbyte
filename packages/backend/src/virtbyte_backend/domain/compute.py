@@ -211,6 +211,7 @@ def expected_state(
         CommandKind.CONFIGURE,
         *SNAPSHOT_KINDS,
         CommandKind.BACKUP_CREATE,
+        CommandKind.BACKUP_RECOVER,
         CommandKind.BACKUP_RESTORE,
         CommandKind.DISK_MOVE,
         CommandKind.OVA_EXPORT,

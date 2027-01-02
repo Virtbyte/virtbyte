@@ -55,6 +55,19 @@ and bound memory and tasks. They do **not** restrict namespaces on the backend (
 needs them) or hide `/dev` from the agent (it reports `/dev/kvm`). `systemd-analyze verify`
 accepts them (only the not-yet-installed binaries are reported).
 
+## Agent connections
+
+The backend keeps independent pinned HTTP pools per agent for control requests,
+command status polls, observations, bulk transfers and the live event stream.
+`VIRTBYTE_AGENT_RPC_CONNECTIONS` limits each of the first three pools separately
+(default 16). Bulk transfers use `VIRTBYTE_AGENT_BULK_CONNECTIONS` (default 4).
+The event stream uses one connection and reconnects from its last cursor after
+45 seconds without data. The agent sends a heartbeat every 15 seconds.
+
+A dropped HTTP connection can trigger one retry for a read-only GET. Mutations
+use their existing task or caller retry policy. Keep the backend idle connection
+lifetime below the agent HTTP keep-alive timeout (defaults 45 and 60 seconds).
+
 ## Adding a host
 
 Create an invitation in the UI (Clusters → Add node), then on the host run
@@ -109,6 +122,31 @@ Restore PostgreSQL with `pg_restore --clean --if-exists -d virtbyte virtbyte.dum
 the files, run the migration, then start the backend. The backend does not trust observed
 state it restored: nodes show stale until agents report again. These commands were not
 rehearsed in this phase.
+
+### Recover a VM from a host backup
+
+Apply migration 0038 and upgrade the backup host's agent. The host must have
+provisioning, VM actions, backups, VM deletion and retained cleanup enabled.
+Recovery needs the original storage pools online and enough capacity for an
+independent copy. The caller needs source VM backup access and project
+provisioning permission.
+
+In **Workloads → Manage → Backups & schedules**, choose a ready backup.
+
+- **Restore as new** creates a stopped VM with a new UUID, fresh root and data
+  volumes and no network interfaces. Start it from Workloads and inspect it
+  through the console. The source VM can stay running.
+- **Run recovery drill** requires guest agent access on the host and a working
+  QEMU guest agent in the image. One task verifies the disks, boots an isolated
+  temporary VM, waits up to 30 seconds for a guest agent reply and removes
+  the guest and its volumes. The latest result shows elapsed time, checksum
+  verification, the running state and the guest agent reply separately.
+
+The archive contains owned root and data disks and the saved hardware profile.
+Recovery requires consecutive data slots. Cloud-init seed media, attached
+retained disks, EFI variable storage and TPM state are outside the archive.
+If cleanup is interrupted, the agent resumes cleanup from its journal. Check
+the task before releasing any reservation for an unconfirmed operation.
 
 Retained disks, tombstoned VMs and held tasks are evidence. Do not edit the database to
 free quota or capacity; use the documented commands.

@@ -3,8 +3,8 @@
 Push a stable semantic version tag from a release commit.
 
 ```bash
-git tag -a v0.1.0 -m "Virtbyte v0.1.0"
-git push origin v0.1.0
+git tag -a v0.2.0 -m "Virtbyte v0.2.0"
+git push origin v0.2.0
 ```
 
 The version is taken from the tag. Python workspace metadata is stamped in the

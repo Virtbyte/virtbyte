@@ -209,6 +209,6 @@ class BackendReplica(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
     hostname: Mapped[str] = mapped_column(String)
-    version: Mapped[str] = mapped_column(String, default="0.1.0", server_default="0.1.0")
+    version: Mapped[str] = mapped_column(String, default="0.2.0", server_default="0.2.0")
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.clock_timestamp())
     last_heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.clock_timestamp())

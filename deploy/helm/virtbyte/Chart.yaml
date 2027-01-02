@@ -2,8 +2,8 @@ apiVersion: v2
 name: virtbyte
 description: Virtbyte KVM/QEMU control plane (backend, static Nginx UI, PostgreSQL, and optional hypervisor agent DaemonSet)
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "0.2.0"
 home: https://github.com/SupremeCommanderTwo/virtbyte
 icon: https://raw.githubusercontent.com/SupremeCommanderTwo/virtbyte/main/docs/assets/brand/virtbyte-logo-256.png
 sources:

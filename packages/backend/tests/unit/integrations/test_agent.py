@@ -2,6 +2,7 @@
 The backend's client of the agent, over real mutual TLS.
 """
 
+import asyncio
 import sqlite3
 import ssl
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -21,7 +22,13 @@ from virtbyte_agent.main import create_app
 from virtbyte_agent.repositories.journal import CommandJournal
 from virtbyte_agent.services.commands import CommandExecutor, CommandPolicy
 from virtbyte_backend.integrations.agent import AgentClient, AgentError
-from virtbyte_backend.integrations.agent.base import TlsIdentity
+from virtbyte_backend.integrations.agent.base import (
+    AgentAddress,
+    RpcRequest,
+    RpcResponse,
+    TlsIdentity,
+    TransportOptions,
+)
 from virtbyte_contracts.commands import CommandKind, CommandRequest
 
 type Started = Callable[[FastAPI], Awaitable[str]]
@@ -388,8 +395,6 @@ async def test_agent_events_feed_and_sse_stream_parse_events(pki: Path, running:
 
 
 async def test_command_uses_dedicated_command_timeout(pki: Path, running: Started) -> None:
-    import asyncio
-
     from virtbyte_contracts.agent import COMMANDS_PATH, OBSERVATION_PATH
     from virtbyte_contracts.commands import CommandOutcome, CommandResponse
     from virtbyte_contracts.observation import VmRuntimeState
@@ -472,7 +477,6 @@ async def test_agent_rejection_uses_public_detail(
 async def test_async_command_execution_over_pinned_mtls(pki: Path, running: Started, tmp_path: Path) -> None:
     import time
 
-    from virtbyte_backend.integrations.agent.base import AgentAddress
     from virtbyte_contracts.commands import CommandOutcome
 
     fake = AsyncLibvirtClient(AsyncFakeTransport())
@@ -518,6 +522,132 @@ async def test_async_command_execution_over_pinned_mtls(pki: Path, running: Star
         await client.observe(url, pin=address.pin)
         observed = await client.observe_domain(address, request.libvirt_uuid)
         assert observed.uuid == request.libvirt_uuid and observed.name == "async-guest"
-        assert len(client._connections._clients) == 2
+        assert {key[1] for key in client._connections._clients} == {"control", "status", "observe"}
     finally:
         await client.aclose()
+
+
+async def test_silent_event_stream_times_out_without_blocking_observations(
+    pki: Path, running: Started, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Return control to the reconnect loop when the agent stops sending heartbeats.
+    """
+    from fastapi.responses import StreamingResponse
+
+    from virtbyte_backend.integrations.agent import events_rpc
+    from virtbyte_contracts.agent import EVENTS_STREAM_PATH
+
+    app = FastAPI()
+
+    @app.get("/v1/observation")
+    async def observe() -> dict[str, object]:
+        return {"collected_at_unix_ms": 1, "host_error": "unavailable", "hypervisor_error": "unavailable"}
+
+    release = asyncio.Event()
+
+    @app.get(EVENTS_STREAM_PATH)
+    async def stream() -> StreamingResponse:
+        async def chunks() -> AsyncIterator[bytes]:
+            yield b": keepalive\n\n"
+            await release.wait()
+
+        return StreamingResponse(chunks(), media_type="text/event-stream")
+
+    monkeypatch.setattr(events_rpc, "EVENT_IDLE_TIMEOUT", 0.2)
+    url = await running(app)
+    client = client_for(pki)
+    try:
+        with pytest.raises(AgentError, match="did not respond in time"):
+            async with client.stream_events(url, pin=pin_of(pki)) as events:
+                await client.observe(url, pin=pin_of(pki))
+                assert {key[1] for key in client._connections._clients} == {"events", "observe"}
+                await asyncio.wait_for(anext(events), 2)
+    finally:
+        release.set()
+        await client.aclose()
+
+
+async def test_long_poll_leaves_command_capacity_available(pki: Path, running: Started) -> None:
+    """
+    Keep a new command moving when every status slot is occupied.
+    """
+    from virtbyte_contracts.agent import COMMAND_EXECUTIONS_PATH
+    from virtbyte_contracts.commands import CommandExecution
+
+    app = FastAPI()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    @app.get(COMMAND_EXECUTIONS_PATH + "/{command_id}")
+    async def status(command_id: UUID) -> CommandExecution:
+        entered.set()
+        await release.wait()
+        return CommandExecution(command_id=command_id, state="executing")
+
+    @app.post(COMMAND_EXECUTIONS_PATH)
+    async def submit(body: CommandRequest) -> CommandExecution:
+        return CommandExecution(command_id=body.command_id, state="queued")
+
+    address = AgentAddress(await running(app), pin_of(pki))
+    client = AgentClient(
+        TlsIdentity(pki / "ca.crt", pki / "backend.crt", pki / "backend.key"),
+        options=TransportOptions(rpc_connections=1, pool_timeout=0.1),
+    )
+    poll = asyncio.create_task(client.command_status(address, uuid4()))
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        result = await client.submit_command(address, claim(uuid4(), uuid4()))
+        assert result.state == "queued"
+    finally:
+        release.set()
+        await asyncio.gather(poll, return_exceptions=True)
+        await client.aclose()
+
+
+@pytest.mark.parametrize(("method", "attempts"), [("GET", 2), ("POST", 1), ("DELETE", 1)])
+async def test_only_reads_retry_a_dropped_connection(
+    pki: Path, monkeypatch: pytest.MonkeyPatch, method: str, attempts: int
+) -> None:
+    """
+    Retry a broken connection only for a safe read.
+    """
+    calls = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.RemoteProtocolError("disconnected", request=request)
+        return httpx.Response(200, content=b"ok")
+
+    client = client_for(pki)
+    address = AgentAddress("https://agent", pin_of(pki))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        monkeypatch.setattr(client, "_client", lambda *_args, **_kwargs: asyncio.sleep(0, result=http))
+        if method == "GET":
+            assert await client._send(address, RpcRequest(method, "/test")) == b"ok"
+        else:
+            with pytest.raises(AgentError):
+                await client._send(address, RpcRequest(method, "/test"))
+    assert calls == attempts
+
+
+async def test_rpc_stops_reading_at_the_response_limit(pki: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Reject a chunked body before consuming the rest of the response.
+    """
+
+    class Oversized(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"1234"
+            yield b"5"
+            pytest.fail("read beyond limit")
+
+    client = client_for(pki)
+    address = AgentAddress("https://agent", pin_of(pki))
+    transport = httpx.MockTransport(lambda _request: httpx.Response(200, stream=Oversized()))
+    async with httpx.AsyncClient(transport=transport) as http:
+        monkeypatch.setattr(client, "_client", lambda *_args, **_kwargs: asyncio.sleep(0, result=http))
+        with pytest.raises(AgentError, match="too large"):
+            await client._request_model(address, RpcRequest("GET", "/test"), RpcResponse(CommandRequest, "test", 4))

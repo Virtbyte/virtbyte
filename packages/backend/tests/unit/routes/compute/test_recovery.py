@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from compute_support import PROJECT, World, adopt_body, build_world, key
@@ -90,6 +90,23 @@ async def test_a_spent_retry_budget_holds_the_task_and_keeps_the_vm_reserved(wor
     assert vm_now["active_task_id"] == held["id"]
     assert another.status_code == 409
     assert await world.libvirt.get_domain_state(world.guest) == 5
+
+
+async def test_operator_cannot_replay_a_disconnected_browser_iso(world: World) -> None:
+    """
+    Reject a held browser boot until the user supplies a fresh ISO session.
+    """
+    _, held = await held_start(world)
+    async with world.local.services.database.transaction() as session:
+        task = await session.get(OperationTask, UUID(held["id"]))
+        assert task is not None
+        task.command = {**task.command, "browser_media_session_id": str(uuid4())}
+
+    response = await world.local.post(f"/api/v1/nodes/tasks/{held['id']}/retry", {"reason": "retry the start"}, key())
+    assert response.status_code == 422
+    assert "browser ISO session" in response.text
+    page = (await world.local.browser.get("/api/v1/nodes/tasks/held")).json()
+    assert [item["id"] for item in page["items"]] == [held["id"]]
 
 
 async def test_a_task_past_its_deadline_is_held_without_being_sent(world: World) -> None:

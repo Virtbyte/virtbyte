@@ -49,7 +49,7 @@ from virtbyte_contracts.commands import (
 from virtbyte_contracts.observation import VmRuntimeState
 from virtbyte_contracts.storage import IsoSource
 
-__all__ = ["Provisioner", "ProvisioningArtifacts", "ProvisioningPolicy", "SeedBuilder"]
+__all__ = ["Provisioner", "ProvisioningArtifacts", "ProvisioningPolicy", "SeedBuilder", "volume_model"]
 
 GIB: Final[int] = 1 << 30
 UPLOAD_BLOCK: Final[int] = 1 << 20
@@ -331,7 +331,7 @@ class Provisioner:
         try:
             await self._client.lookup_pool_volume(pool, name)
         except NoStorageVolumeError:
-            await self._client.create_pool_volume(pool, _volume_model(name, size_gib * GIB, "qcow2"))
+            await self._client.create_pool_volume(pool, volume_model(name, size_gib * GIB, "qcow2"))
         return await self._client.get_pool_volume_path(pool, name)
 
     async def _seed_volume(self, request: CommandRequest, spec: ProvisionSpec) -> str | None:
@@ -357,7 +357,7 @@ class Provisioner:
         except NoStorageVolumeError:
             pass
 
-        await self._client.create_pool_volume(pool, _volume_model(name, MAX_SEED_BYTES, "raw"))
+        await self._client.create_pool_volume(pool, volume_model(name, MAX_SEED_BYTES, "raw"))
         stream = await self._client.upload_pool_volume(pool, name, 0, len(media))
         await stream.write(media)
         await stream.close()
@@ -392,7 +392,7 @@ class Provisioner:
             await self._client.delete_pool_volume(pool, name)
             volume = None
         if volume is None:
-            volume = await self._client.create_pool_volume(pool, _volume_model(name, _root_capacity(spec), "qcow2"))
+            volume = await self._client.create_pool_volume(pool, volume_model(name, _root_capacity(spec), "qcow2"))
         if spec.image is not None:
             await self._fill(spec, spec.image, name, self.cache.path(spec.image.sha256))
         return await self._client.get_pool_volume_path(pool, name)
@@ -419,7 +419,7 @@ class Provisioner:
             if linked_path is not None:
                 return linked_path
 
-        clone_model = _volume_model(name, _root_capacity(spec), "qcow2")
+        clone_model = volume_model(name, _root_capacity(spec), "qcow2")
         await self._client.create_pool_volume_from(pool, clone_model, src_volume_name, source_pool=src_pool_uuid)
         if spec.image is not None and spec.disk_gib * GIB > spec.image.virtual_bytes:
             await self._client.resize_pool_volume(pool, name, spec.disk_gib * GIB)
@@ -453,7 +453,7 @@ class Provisioner:
         except NoStorageVolumeError:
             pass
 
-        await self._client.create_pool_volume(pool, _volume_model(name, spec.iso.file_bytes, "raw"))
+        await self._client.create_pool_volume(pool, volume_model(name, spec.iso.file_bytes, "raw"))
         await self._upload_file(pool, name, self.cache.path(spec.iso.sha256), spec.iso.file_bytes)
         return await self._client.get_pool_volume_path(pool, name)
 
@@ -503,7 +503,7 @@ class Provisioner:
             return None
 
         capacity = max(spec.disk_gib * GIB, spec.image.virtual_bytes if spec.image else 0)
-        overlay = _volume_model(
+        overlay = volume_model(
             volume_name,
             capacity,
             "qcow2",
@@ -551,7 +551,7 @@ def _root_capacity(spec: ProvisionSpec) -> int:
     return spec.image.virtual_bytes if spec.image else spec.disk_gib * GIB
 
 
-def _volume_model(
+def volume_model(
     name: str,
     capacity: int,
     image_format: str,

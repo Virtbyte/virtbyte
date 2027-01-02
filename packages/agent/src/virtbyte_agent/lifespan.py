@@ -375,7 +375,10 @@ def _lifecycle(
         ),
         journal=journal,
         stores=LifecycleStores(
-            backup_store=backup_store, ova_store=ova_factory(settings), image_cache=provisioner.cache
+            allow_guest_agent=settings.allow_guest_agent,
+            backup_store=backup_store,
+            ova_store=ova_factory(settings),
+            image_cache=provisioner.cache,
         ),
     )
 

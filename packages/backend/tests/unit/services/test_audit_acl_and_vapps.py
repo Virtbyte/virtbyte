@@ -133,9 +133,31 @@ async def test_audit_acl_coordinator_roles_acls_and_exports(database_url: str) -
             assert await coord.has_object_permission(member, res_ref, ResourcePermission(valid_perm)) is True
             assert await coord._user_acl_permissions(None, project_id, "vm", vm_id) == ([], [])
 
+            other_id = uuid4()
+            session.add(IdentityUser(id=other_id, issuer="local", subject="bob-acl", display_name="Bob"))
+            await session.flush()
+            direct = await coord.grant_object_permission(
+                project_id,
+                ObjectPermissionCreate(
+                    subject_user_id=other_id, resource_kind="vm", resource_id=vm_id, permissions=[valid_perm]
+                ),
+                actor="op",
+            )
+            assert await coord._user_acl_permissions(other_id, project_id, "vm", vm_id) == ([], [valid_perm])
+            assert await coord._user_acl_permissions(user_id, project_id, "vm", vm_id) == ([valid_perm], [valid_perm])
+            with pytest.raises(InvalidRequestError, match="not found"):
+                await coord.revoke_object_permission(uuid4(), direct.id, actor="op")
+            await coord.revoke_object_permission(project_id, direct.id, actor="op")
+            assert await coord._user_acl_permissions(other_id, project_id, "vm", vm_id) == ([], [])
+            assert await coord.has_object_permission(member, res_ref, ResourcePermission(valid_perm))
+
             # Audit exports
             records = await coord.export_audit(project_id=project_id)
             assert records
+            since = datetime(2000, 1, 1, tzinfo=UTC)
+            filtered = await coord.export_audit(since=since, actor="op")
+            assert filtered and all(record.actor == "op" for record in filtered)
+            assert not await coord.export_audit(since=since, actor="unknown")
             all_records = await coord.export_audit(limit=50)
             assert all_records
             csv_text = await coord.export_audit_csv(limit=50)

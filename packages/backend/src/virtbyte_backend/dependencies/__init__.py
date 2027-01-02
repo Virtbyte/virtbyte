@@ -26,6 +26,7 @@ from virtbyte_backend.dependencies.auth import (
 from virtbyte_backend.dependencies.services import (
     get_admission,
     get_automation_service,
+    get_backup_recovery,
     get_backup_service,
     get_cluster_service,
     get_compute_service,
@@ -103,6 +104,7 @@ __all__ = [
     "get_agent_client",
     "get_automation_service",
     "get_backend_id",
+    "get_backup_recovery",
     "get_backup_service",
     "get_bootstrap_endpoints",
     "get_clock",

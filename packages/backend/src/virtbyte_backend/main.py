@@ -54,7 +54,7 @@ def create_app(
             state.metrics_exporter = MetricsExporter(state.database, state.policy, clock, state.http_metrics.registry)
             yield
 
-    app = FastAPI(title="Virtbyte", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Virtbyte", version="0.2.0", lifespan=lifespan)
 
     app.middleware("http")(auth_api.harden_auth_responses)
     app.state.media_proxy = MediaProxy(settings)

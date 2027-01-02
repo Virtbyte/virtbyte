@@ -9,26 +9,29 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, status
 
 from virtbyte_backend.dependencies import (
+    get_backup_recovery,
     get_backup_service,
     get_engine_wake,
     get_request_id,
     require_csrf,
+    require_project_capability,
     require_vm_permission,
 )
-from virtbyte_backend.domain.operation_context import OperationContext
+from virtbyte_backend.domain.operation_context import CreationContext, OperationContext
 from virtbyte_backend.domain.principals import Principal
 from virtbyte_backend.domain.vm_ref import VmRef
 from virtbyte_backend.schemas.backups import (
     BackupAccepted,
     BackupCreate,
     BackupDelete,
+    BackupRecovery,
     BackupRestore,
     BackupScheduleCreate,
     BackupScheduleView,
     BackupView,
 )
 from virtbyte_backend.schemas.compute import TaskAccepted
-from virtbyte_backend.services.backups import BackupService
+from virtbyte_backend.services.backups import BackupService, RecoveryCoordinator
 
 __all__ = ["router"]
 
@@ -82,6 +85,45 @@ async def create_backup(
         body=body,
         context=OperationContext(principal.actor, request_id, key),
         owner_user_id=principal.user_id,
+    )
+    wake(accepted)
+    return accepted
+
+
+@router.post(
+    "/backups/{backup_id}/recover",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_csrf), Depends(require_project_capability("vm.provision"))],
+)
+async def recover_backup(
+    project_id: UUID,
+    vm_id: UUID,
+    backup_id: UUID,
+    body: BackupRecovery,
+    principal: Annotated[Principal, Depends(require_vm_permission("vm.backup", missing_as_forbidden=True))],
+    recovery: Annotated[RecoveryCoordinator, Depends(get_backup_recovery)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    key: IdempotencyKey,
+    wake: Annotated[Callable[[TaskAccepted], None], Depends(get_engine_wake)],
+) -> BackupAccepted:
+    """
+    Queue a network-isolated recovery or temporary boot drill on the archive host.
+
+    :param project_id: Owning project.
+    :param vm_id: Source VM.
+    :param backup_id: Selected backup.
+    :param body: Recovery mode and original generation.
+    :param principal: Caller authorized for both backup and provisioning.
+    :param recovery: Recovery coordinator.
+    :param request_id: Request correlation ID.
+    :param key: Idempotency key.
+    :param wake: Task engine notification.
+    """
+    accepted = await recovery.recover(
+        VmRef(project_id, vm_id),
+        backup_id,
+        body,
+        context=CreationContext(principal.actor, request_id, key, principal.user_id),
     )
     wake(accepted)
     return accepted

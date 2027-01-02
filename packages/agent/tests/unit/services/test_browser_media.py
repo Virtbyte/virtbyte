@@ -9,7 +9,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -96,6 +96,73 @@ async def _define_domain(
     )
     await client.define_domain(xml)
     return await client.lookup_domain(GUEST)
+
+
+@pytest.fixture
+async def stopped_guest() -> tuple[AsyncLibvirtClient, LiveMedia]:
+    """
+    Prepare an idle guest with a reserved browser ISO.
+    """
+    client = AsyncLibvirtClient(AsyncFakeTransport())
+    await _define_domain(client)
+    domain = await client.lookup_domain(GUEST)
+    endpoint = NbdEndpoint(port=10809, name=f"virtbyte-browser-{SESSION}")
+    return client, LiveMedia.prepare(domain, GUEST, endpoint)
+
+
+@pytest.fixture
+async def connected_reader() -> AsyncIterator[asyncio.Task[None]]:
+    """
+    Keep a browser connection open for the duration of a staged boot.
+    """
+    reader = asyncio.create_task(asyncio.sleep(60))
+    try:
+        yield reader
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+
+
+async def test_staged_boot_refuses_replaced_drive(
+    stopped_guest: tuple[AsyncLibvirtClient, LiveMedia], connected_reader: asyncio.Task[None]
+) -> None:
+    """
+    Refuse to overwrite a CD-ROM that changed between selection and boot.
+    """
+    client, media = stopped_guest
+    await _define_domain(client, with_cdrom=False)
+    boot = StagedBoot(_grant(staged=True), client, media, connected_reader)
+    result = await boot.boot(_start_request())
+    assert result.stage == "browser-iso-refused"
+    assert result.outcome is CommandOutcome.FAILED
+
+
+@pytest.mark.parametrize(
+    ("states", "stage", "resumed"),
+    [([5, 5], "browser-boot-unconfirmed", False), ([5, 3, 3], "starting", True)],
+)
+async def test_staged_boot_waits_for_confirmed_power_state(
+    stopped_guest: tuple[AsyncLibvirtClient, LiveMedia],
+    monkeypatch: pytest.MonkeyPatch,
+    connected_reader: asyncio.Task[None],
+    states: list[int],
+    stage: str,
+    resumed: bool,
+) -> None:
+    """
+    Retry ambiguous power transitions and resume only after confirming the paused start.
+    """
+    client, media = stopped_guest
+    monkeypatch.setattr(client, "get_domain_state", AsyncMock(side_effect=[*states, 5]))
+    monkeypatch.setattr(client, "create_domain", AsyncMock())
+    resume = AsyncMock()
+    monkeypatch.setattr(client, "resume_domain", resume)
+    boot = StagedBoot(_grant(staged=True), client, media, connected_reader)
+    result = await boot.boot(_start_request())
+    assert result.outcome is CommandOutcome.RETRYABLE
+    assert result.stage == stage
+    assert resume.await_count == int(resumed)
+    assert not boot.booted.is_set()
 
 
 async def test_live_media_prepare_boot_definition_and_eject() -> None:
@@ -307,3 +374,39 @@ async def test_media_reader_cache_oversize_and_error() -> None:
     with pytest.raises(TimeoutError):
         await reader.read(MediaRange(offset=0, length=512))
     reader.close()
+
+
+@pytest.mark.parametrize(
+    ("staged", "running", "error"),
+    [
+        (True, True, "requires a stopped VM"),
+        (False, False, "requires a running or paused VM"),
+        (False, True, "libvirt refused browser ISO"),
+    ],
+)
+async def test_media_releases_reservation_after_mount_failure(
+    monkeypatch: pytest.MonkeyPatch, staged: bool, running: bool, error: str
+) -> None:
+    """
+    Report the failed mount to the browser and release the VM for subsequent operations.
+    """
+    client = AsyncLibvirtClient(AsyncFakeTransport())
+    await _define_domain(client)
+    if running:
+        await client.start_domain(GUEST)
+
+    @asynccontextmanager
+    async def export(_export: object) -> AsyncIterator[NbdEndpoint]:
+        yield NbdEndpoint(port=10809, name=f"virtbyte-browser-{SESSION}")
+
+    monkeypatch.setattr(bm_mod, "serve_nbd", export)
+    monkeypatch.setattr(client, "update_domain_device", AsyncMock(side_effect=LibvirtError("busy")))
+    socket = AsyncMock()
+    socket.receive_text.return_value = _grant(staged=staged).model_dump_json()
+    socket.receive_bytes.side_effect = WebSocketDisconnect()
+    executor = Mock(reserve_browser_media=AsyncMock(return_value=None))
+    service = BrowserMediaService(client, executor, NODE, _options())
+    await service.serve(socket)
+    assert error in socket.send_text.call_args.args[0]
+    executor.release_browser_media.assert_called_once_with(VM)
+    socket.close.assert_awaited_once()

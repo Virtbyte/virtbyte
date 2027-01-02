@@ -63,6 +63,24 @@ export function useChangeBackup(projectId: string, vm: ManagedVm) {
   });
 }
 
+export function useRecoverBackup(projectId: string, vm: ManagedVm) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { backupId: string; name: string | null; key: string }) =>
+      unwrap(
+        await api.POST("/api/v1/projects/{project_id}/vms/{vm_id}/backups/{backup_id}/recover", {
+          params: {
+            path: { project_id: projectId, vm_id: vm.id, backup_id: input.backupId },
+            header: { "Idempotency-Key": input.key },
+          },
+          body: { expected_generation: vm.generation, name: input.name, drill: input.name === null },
+        }),
+        "Could not queue recovery"
+      ),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: projectKeys.scope(projectId) }),
+  });
+}
+
 export function useBackupSchedules(projectId: string, vmId: string) {
   return useQuery({
     queryKey: backupKeys.schedules(projectId, vmId),

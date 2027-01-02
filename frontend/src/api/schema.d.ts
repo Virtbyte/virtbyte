@@ -2110,6 +2110,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/vms/{vm_id}/power-drift": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve Power Drift
+         * @description Confirm the current power state and apply one explicit operator decision.
+         *
+         *     :param project_id: Owning project.
+         *     :param vm_id: Managed VM.
+         *     :param body: Expected observation and selected action.
+         *     :param principal: Platform administrator.
+         *     :param service: Power drift service.
+         *     :param request_id: Correlation ID.
+         *     :param key: Idempotency key.
+         *     :param wake: Task engine notification.
+         */
+        post: operations["resolve_power_drift_api_v1_projects__project_id__vms__vm_id__power_drift_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/vms/{vm_id}/reconcile": {
         parameters: {
             query?: never;
@@ -4082,6 +4111,36 @@ export interface paths {
          *     :param wake: wakes task engine.
          */
         post: operations["create_backup_api_v1_projects__project_id__vms__vm_id__backups_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/vms/{vm_id}/backups/{backup_id}/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recover Backup
+         * @description Queue a network-isolated recovery or temporary boot drill on the archive host.
+         *
+         *     :param project_id: Owning project.
+         *     :param vm_id: Source VM.
+         *     :param backup_id: Selected backup.
+         *     :param body: Recovery mode and original generation.
+         *     :param principal: Caller authorized for both backup and provisioning.
+         *     :param recovery: Recovery coordinator.
+         *     :param request_id: Request correlation ID.
+         *     :param key: Idempotency key.
+         *     :param wake: Task engine notification.
+         */
+        post: operations["recover_backup_api_v1_projects__project_id__vms__vm_id__backups__backup_id__recover_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7775,6 +7834,21 @@ export interface components {
             expected_generation: number;
         };
         /**
+         * BackupRecovery
+         * @description Recover a stopped, network-isolated copy or run an automatically cleaned up boot drill.
+         */
+        BackupRecovery: {
+            /** Expected Generation */
+            expected_generation: number;
+            /** Name */
+            name?: string | null;
+            /**
+             * Drill
+             * @default false
+             */
+            drill: boolean;
+        };
+        /**
          * BackupReplicateRequest
          * @description Replicate a VM backup manifest and metadata to an S3 target with optional client-side encryption.
          */
@@ -7976,6 +8050,7 @@ export interface components {
             };
             /** Error */
             error: string | null;
+            last_drill?: components["schemas"]["RecoveryReport"] | null;
             /** Created At Unix Ms */
             created_at_unix_ms: number;
             /** Completed At Unix Ms */
@@ -8462,7 +8537,7 @@ export interface components {
          * @description What an agent is asked to do with one guest.
          * @enum {string}
          */
-        CommandKind: "claim" | "start" | "shutdown" | "reboot" | "force_reboot" | "provision" | "force_stop" | "configure" | "delete" | "cleanup" | "snapshot_create" | "snapshot_revert" | "snapshot_delete" | "backup_create" | "backup_restore" | "backup_delete" | "disk_move" | "ova_export" | "hot_plug_cpu_mem" | "hot_plug_device" | "disk_resize" | "vm_clone" | "live_migrate" | "ft_configure";
+        CommandKind: "claim" | "start" | "shutdown" | "reboot" | "force_reboot" | "provision" | "force_stop" | "configure" | "delete" | "cleanup" | "snapshot_create" | "snapshot_revert" | "snapshot_delete" | "backup_create" | "backup_recover" | "backup_restore" | "backup_delete" | "disk_move" | "ova_export" | "hot_plug_cpu_mem" | "hot_plug_device" | "disk_resize" | "vm_clone" | "live_migrate" | "ft_configure";
         /**
          * ComputeEventPage
          * @description A page of events, newest first.
@@ -12331,6 +12406,7 @@ export interface components {
             stale: boolean;
             /** Active Task Id */
             active_task_id: string | null;
+            power_drift?: components["schemas"]["PowerDriftView"] | null;
             /** Drift Kind */
             drift_kind?: string | null;
             /** Drift Detected At Unix Ms */
@@ -13168,6 +13244,48 @@ export interface components {
             next_after: string | null;
         };
         /**
+         * PowerDecision
+         * @description A specific decision about the observed power mismatch.
+         */
+        PowerDecision: {
+            /** Expected Generation */
+            expected_generation: number;
+            /**
+             * Observed State
+             * @enum {string}
+             */
+            observed_state: "running" | "stopped" | "paused";
+            /** State Changed At Unix Ms */
+            state_changed_at_unix_ms: number;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "repair" | "accept";
+        };
+        /**
+         * PowerDecisionResult
+         * @description The new generation and any queued power command.
+         */
+        PowerDecisionResult: {
+            /** Generation */
+            generation: number;
+            task?: components["schemas"]["TaskAccepted"] | null;
+        };
+        /**
+         * PowerDriftView
+         * @description Observation and previous power command for the VM detail panel.
+         */
+        PowerDriftView: {
+            /** Observed At Unix Ms */
+            observed_at_unix_ms: number | null;
+            /** State Changed At Unix Ms */
+            state_changed_at_unix_ms: number | null;
+            last_task_kind: components["schemas"]["CommandKind"] | null;
+            /** Last Task At Unix Ms */
+            last_task_at_unix_ms: number | null;
+        };
+        /**
          * PowerOperation
          * @description The power changes a user may request.
          * @enum {string}
@@ -13501,6 +13619,22 @@ export interface components {
         ReconcileRequest: {
             /** Expected Generation */
             expected_generation: number;
+        };
+        /**
+         * RecoveryReport
+         * @description Independent observations from an isolated recovery drill.
+         */
+        RecoveryReport: {
+            /** Archive Verified */
+            archive_verified: boolean;
+            /** Booted */
+            booted: boolean;
+            /** Guest Agent */
+            guest_agent: boolean;
+            /** Elapsed Ms */
+            elapsed_ms: number;
+            /** Error */
+            error?: string | null;
         };
         /**
          * RenameRequest
@@ -18517,6 +18651,44 @@ export interface operations {
             };
         };
     };
+    resolve_power_drift_api_v1_projects__project_id__vms__vm_id__power_drift_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                project_id: string;
+                vm_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PowerDecision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PowerDecisionResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     reconcile_vm_api_v1_projects__project_id__vms__vm_id__reconcile_post: {
         parameters: {
             query?: never;
@@ -21243,6 +21415,45 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["BackupCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupAccepted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recover_backup_api_v1_projects__project_id__vms__vm_id__backups__backup_id__recover_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                project_id: string;
+                vm_id: string;
+                backup_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupRecovery"];
             };
         };
         responses: {

@@ -28,6 +28,7 @@ __all__ = [
     "SNAPSHOT_KINDS",
     "AttachedDiskSpec",
     "BackupDiskSpec",
+    "BackupRecoverySpec",
     "BackupSpec",
     "CleanupSpec",
     "CloudInitNetworkSpec",
@@ -54,6 +55,7 @@ __all__ = [
     "LiveMigrateSpec",
     "OvaExportSpec",
     "ProvisionSpec",
+    "RecoveryReport",
     "SnapshotSpec",
     "VmCloneSpec",
 ]
@@ -87,6 +89,7 @@ class CommandKind(StrEnum):
     SNAPSHOT_REVERT = "snapshot_revert"
     SNAPSHOT_DELETE = "snapshot_delete"
     BACKUP_CREATE = "backup_create"
+    BACKUP_RECOVER = "backup_recover"
     BACKUP_RESTORE = "backup_restore"
     BACKUP_DELETE = "backup_delete"
     DISK_MOVE = "disk_move"
@@ -109,6 +112,7 @@ LONG_COMMAND_KINDS: Final = frozenset(
         CommandKind.SNAPSHOT_REVERT,
         CommandKind.SNAPSHOT_DELETE,
         CommandKind.BACKUP_CREATE,
+        CommandKind.BACKUP_RECOVER,
         CommandKind.BACKUP_RESTORE,
         CommandKind.BACKUP_DELETE,
         CommandKind.DISK_MOVE,
@@ -147,6 +151,7 @@ SNAPSHOT_KINDS = (CommandKind.SNAPSHOT_CREATE, CommandKind.SNAPSHOT_REVERT, Comm
 BACKUP_KINDS = (CommandKind.BACKUP_CREATE, CommandKind.BACKUP_RESTORE, CommandKind.BACKUP_DELETE)
 # The one spec field each kind of command that needs a spec carries.
 SPEC_FIELD: dict[CommandKind, str] = {
+    CommandKind.BACKUP_RECOVER: "recovery",
     CommandKind.PROVISION: "provision",
     CommandKind.CONFIGURE: "configure",
     CommandKind.DELETE: "delete",
@@ -444,6 +449,47 @@ class BackupSpec(_Message):
     quiesce: bool = False
 
 
+class BackupRecoverySpec(_Message):
+    """
+    Recover a checksummed backup to new, isolated volumes on the archive host.
+    """
+
+    backup_id: UUID
+    name: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
+    vcpus: Annotated[int, Field(ge=1, le=256)]
+    memory_mib: Annotated[int, Field(ge=64, le=1_048_576)]
+    hardware: HardwareProfile
+    disks: Annotated[list[BackupDiskSpec], Field(min_length=1, max_length=MAX_DATA_DISKS + 1)]
+    drill: bool = False
+
+    @model_validator(mode="after")
+    def _validate_disks(self) -> Self:
+        """
+        Require a single root followed by ordered, individually checksummed data disks.
+        """
+        if self.disks[0].role != "root" or self.disks[0].slot != 0:
+            raise ValueError("recovery requires a root disk in slot zero")
+        if any(d.role != "data" or d.slot != i for i, d in enumerate(self.disks[1:], 1)):
+            raise ValueError("recovery requires consecutive data disk slots")
+        if any(d.sha256 is None or d.size_bytes is None for d in self.disks):
+            raise ValueError("recovery requires disk capacities and checksums")
+        if len({d.volume_name for d in self.disks}) != len(self.disks):
+            raise ValueError("duplicate recovery disk")
+        return self
+
+
+class RecoveryReport(_Message):
+    """
+    Independent observations from an isolated recovery drill.
+    """
+
+    archive_verified: bool
+    booted: bool
+    guest_agent: bool
+    elapsed_ms: Annotated[int, Field(ge=0)]
+    error: Annotated[str, StringConstraints(max_length=MAX_MESSAGE)] | None = None
+
+
 class CloudInitNetworkSpec(_Message):
     """
     Optional typed static IP / Netplan v2 first-boot configuration for the primary NIC.
@@ -702,6 +748,7 @@ class CommandRequest(_Message):
     delete: DeleteSpec | None = None
     cleanup: CleanupSpec | None = None
     snapshot: SnapshotSpec | None = None
+    recovery: BackupRecoverySpec | None = Field(default=None, exclude_if=lambda value: value is None)
     backup: BackupSpec | None = None
     disk_move: DiskMoveSpec | None = None
     ova_export: OvaExportSpec | None = None
@@ -739,6 +786,7 @@ class CommandResponse(_Message):
     stage: Annotated[str, StringConstraints(min_length=1, max_length=MAX_STAGE)]
     observed_state: VmRuntimeState | None = None
     message: Annotated[str, StringConstraints(max_length=MAX_MESSAGE)] | None = None
+    recovery_report: RecoveryReport | None = Field(default=None, exclude_if=lambda value: value is None)
     backup_bytes: Annotated[int, Field(ge=0)] | None = None
     backup_checksums: dict[str, str] | None = None
     ova_bytes: Annotated[int, Field(ge=0)] | None = None

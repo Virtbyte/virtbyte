@@ -2,18 +2,21 @@
 Request and response schemas for VM backups and backup schedules.
 """
 
+from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from virtbyte_backend.models import BackupSchedule, OperationTask, VmBackup
 from virtbyte_backend.schemas.common import unix_ms
 from virtbyte_backend.schemas.compute import TaskAccepted
+from virtbyte_contracts.commands import RecoveryReport
 
 __all__ = [
     "BackupAccepted",
     "BackupCreate",
     "BackupDelete",
+    "BackupRecovery",
     "BackupRestore",
     "BackupScheduleCreate",
     "BackupScheduleView",
@@ -35,6 +38,7 @@ class BackupView(BaseModel):
     size_bytes: int | None
     checksums: dict[str, str]
     error: str | None
+    last_drill: RecoveryReport | None = None
     created_at_unix_ms: int
     completed_at_unix_ms: int | None
 
@@ -56,6 +60,7 @@ class BackupView(BaseModel):
             size_bytes=backup.size_bytes,
             checksums=dict(backup.checksums or {}),
             error=backup.error,
+            last_drill=RecoveryReport.model_validate(backup.last_drill) if backup.last_drill else None,
             created_at_unix_ms=unix_ms(backup.created_at),
             completed_at_unix_ms=unix_ms(backup.completed_at) if backup.completed_at else None,
         )
@@ -92,6 +97,27 @@ class BackupCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     expected_generation: int = Field(ge=1)
     quiesce: bool = False
+
+
+class BackupRecovery(BaseModel):
+    """
+    Recover a stopped, network-isolated copy or run an automatically cleaned up boot drill.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    expected_generation: int = Field(ge=1)
+    name: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")] | None = None
+    drill: bool = False
+
+    @model_validator(mode="after")
+    def _check_name(self) -> Self:
+        """
+        Require an operator-selected name only for a persistent recovery.
+        """
+        if self.drill == (self.name is not None):
+            raise ValueError("specify a name for restore as new or select a drill without a name")
+
+        return self
 
 
 class BackupRestore(BaseModel):

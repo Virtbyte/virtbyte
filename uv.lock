@@ -1275,7 +1275,7 @@ wheels = [
 
 [[package]]
 name = "virtbyte"
-version = "0.1.0"
+version = "0.2.0"
 source = { virtual = "." }
 
 [package.dev-dependencies]
@@ -1318,7 +1318,7 @@ dev = [
 
 [[package]]
 name = "virtbyte-agent"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/agent" }
 dependencies = [
     { name = "cryptography" },
@@ -1347,7 +1347,7 @@ requires-dist = [
 
 [[package]]
 name = "virtbyte-backend"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/backend" }
 dependencies = [
     { name = "alembic" },
@@ -1382,7 +1382,7 @@ requires-dist = [
 
 [[package]]
 name = "virtbyte-contracts"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/contracts" }
 dependencies = [
     { name = "pydantic" },

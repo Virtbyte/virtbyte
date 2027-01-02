@@ -3,6 +3,7 @@ Request and response models of the compute API.
 """
 
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -22,6 +23,9 @@ __all__ = [
     "ComputeEventView",
     "ManagedVmPage",
     "ManagedVmView",
+    "PowerDecision",
+    "PowerDecisionResult",
+    "PowerDriftView",
     "PowerOperation",
     "ReconcileRequest",
     "RetryRequest",
@@ -55,6 +59,17 @@ class UsageView(BaseModel):
     max_memory_bytes: int
 
 
+class PowerDriftView(BaseModel):
+    """
+    Observation and previous power command for the VM detail panel.
+    """
+
+    observed_at_unix_ms: int | None
+    state_changed_at_unix_ms: int | None
+    last_task_kind: CommandKind | None
+    last_task_at_unix_ms: int | None
+
+
 class ManagedVmView(Identified):
     """
     A managed VM and the latest periodic observation of its guest.
@@ -82,6 +97,7 @@ class ManagedVmView(Identified):
     observed_state: VmRuntimeState | None
     stale: bool
     active_task_id: UUID | None
+    power_drift: PowerDriftView | None = None
     drift_kind: str | None = None
     drift_detected_at_unix_ms: int | None = None
     owner_user_id: UUID | None = None
@@ -293,6 +309,27 @@ class RetryRequest(BaseModel):
 
     expected_generation: int = Field(ge=1)
     reason: str = Field(min_length=1, max_length=1024)
+
+
+class PowerDecision(BaseModel):
+    """
+    A specific decision about the observed power mismatch.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    expected_generation: int = Field(ge=1)
+    observed_state: Literal["running", "stopped", "paused"]
+    state_changed_at_unix_ms: int = Field(ge=0)
+    decision: Literal["repair", "accept"]
+
+
+class PowerDecisionResult(BaseModel):
+    """
+    The new generation and any queued power command.
+    """
+
+    generation: int
+    task: TaskAccepted | None = None
 
 
 class ReconcileRequest(BaseModel):

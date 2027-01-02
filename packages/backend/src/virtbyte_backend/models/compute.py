@@ -112,6 +112,7 @@ class OperationTask(Base):
             "kind IN ('claim', 'start', 'shutdown', 'provision', 'force_stop',"
             " 'configure', 'delete', 'cleanup', 'snapshot_create',"
             " 'snapshot_revert', 'snapshot_delete', 'backup_create',"
+            " 'backup_recover',"
             " 'backup_restore', 'backup_delete', 'disk_move', 'ova_export',"
             " 'hot_plug_cpu_mem', 'hot_plug_device', 'disk_resize', 'vm_clone',"
             " 'live_migrate', 'ft_configure', 'reboot', 'force_reboot')",

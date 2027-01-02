@@ -567,6 +567,7 @@ export function WorkloadsSection({
         vm={manageVm}
         feature={manageFeature}
         admin={admin}
+        canRecover={Boolean(canProvision && manageVm && hasVmPermission(manageVm, "vm.backup"))}
         canManage={Boolean(
           manageVm && (isMemberAdmin || (currentUserId && manageVm.owner_user_id === currentUserId))
         )}

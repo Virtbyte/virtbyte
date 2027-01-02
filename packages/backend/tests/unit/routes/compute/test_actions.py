@@ -7,6 +7,8 @@ from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
 
 import pytest
 from compute_support import PROJECT, World, adopt_body, build_world, key
@@ -15,8 +17,10 @@ from sqlalchemy import select
 
 from virtbyte_backend.domain.operation_context import AuditContext
 from virtbyte_backend.integrations.agent import AgentError
-from virtbyte_backend.models import OperationTask
+from virtbyte_backend.models import ComputeEvent, ManagedVm, Node, OperationTask
+from virtbyte_contracts.agent import CAPABILITY_DOMAIN_OBSERVATION
 from virtbyte_contracts.commands import CommandKind, CommandOutcome, CommandRequest, CommandResponse
+from virtbyte_contracts.observation import NodeObservation, ObservedVm
 
 type Json = dict[str, Any]
 BASE = f"/api/v1/projects/{PROJECT}"
@@ -468,3 +472,145 @@ async def test_dispatch_refills_a_free_slot_before_the_slow_task_finishes(world:
     finally:
         release.set()
         await worker
+
+
+async def _power_drift(world: World) -> tuple[str, Json, AsyncMock]:
+    """
+    Simulate an out-of-band shutdown after a successful start and a fresh inventory scan.
+    """
+    vm = await adopted(world)
+    await act(world, vm, "start")
+    await world.engine.run_once()
+    await world.report()
+    await world.libvirt.destroy_domain(world.guest)
+    world.local.clock.advance(timedelta(seconds=2))
+    await world.report()
+
+    async with world.local.services.database.transaction() as session:
+        managed = await session.get(ManagedVm, UUID(vm["id"]))
+        node = await session.get(Node, world.node_id)
+        assert managed is not None and node is not None
+        managed.drift_kind = "POWER_MISMATCH"
+        managed.drift_detected_at = world.local.clock()
+        node.capabilities = [*node.capabilities, CAPABILITY_DOMAIN_OBSERVATION]
+
+    url = f"{BASE}/vms/{vm['id']}"
+    detail = (await world.local.browser.get(url)).json()
+    history = detail["power_drift"]
+    assert history["last_task_kind"] == "start"
+    assert history["last_task_at_unix_ms"] is not None
+    assert history["observed_at_unix_ms"] == history["state_changed_at_unix_ms"]
+    assert detail["observed_state"] == "stopped" and detail["desired_power"] == "running"
+    body = {
+        "expected_generation": detail["generation"],
+        "observed_state": "stopped",
+        "state_changed_at_unix_ms": history["state_changed_at_unix_ms"],
+        "decision": "accept",
+    }
+    agents = AsyncMock()
+    agents.observe_domain.return_value = ObservedVm(
+        uuid=world.guest, name=vm["name"], state="stopped", vcpus=2, memory_bytes=512 << 20
+    )
+    world.local.app.state.agents = agents
+    return url, body, agents
+
+
+@pytest.mark.parametrize("decision", ["accept", "repair"])
+async def test_power_drift_decisions_are_confirmed_and_audited(world: World, decision: str) -> None:
+    """
+    Accept the current state without a power command or repair the recorded intent once.
+    """
+    url, body, agents = await _power_drift(world)
+    body["decision"] = decision
+    idem = key()
+    response = await world.local.post(f"{url}/power-drift", body, idem)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["generation"] == body["expected_generation"] + 1
+    agents.observe_domain.assert_awaited_once()
+    vm = (await world.local.browser.get(url)).json()
+    if decision == "accept":
+        assert result["task"] is None
+        assert vm["desired_power"] == "stopped" and vm["drift_kind"] is None
+        assert vm["active_task_id"] is None
+        assert await world.engine.run_once() == 0
+    else:
+        assert vm["desired_power"] == "running"
+        assert vm["active_task_id"] == result["task"]["task_id"]
+        replay = await world.local.post(f"{url}/power-drift", body, idem)
+        assert replay.json()["task"]["replayed"]
+        assert await world.engine.run_once() == 1
+        assert await world.libvirt.get_domain_state(world.guest) == 1
+
+    async with world.local.services.database.transaction() as session:
+        event = await session.scalar(select(ComputeEvent).where(ComputeEvent.action.startswith("vm.power_drift")))
+        assert event is not None
+        assert event.details == {"expected": "running", "observed": "stopped", "decision": decision}
+
+
+@pytest.mark.parametrize("change", ["generation", "observation", "pin", "active", "stale", "unreachable", "wrong_vm"])
+async def test_power_drift_refuses_changed_facts(world: World, change: str) -> None:
+    """
+    Reject stale decisions even when the change happens during the host call.
+    """
+    url, body, agents = await _power_drift(world)
+    observed: ObservedVm = agents.observe_domain.return_value
+    vm = (await world.local.browser.get(url)).json()
+
+    async def observe(*_args: object) -> ObservedVm:
+        if change == "unreachable":
+            raise AgentError("agent unavailable")
+        if change == "wrong_vm":
+            return observed.model_copy(update={"uuid": uuid4()})
+        if change == "observation":
+            return observed.model_copy(update={"state": "running"})
+        if change == "active":
+            await act(world, vm, "shutdown")
+        if change == "pin":
+            async with world.local.services.database.transaction() as session:
+                node = await session.get(Node, world.node_id)
+                assert node is not None
+                node.certificate_sha256 = b"z" * 32
+        if change == "stale":
+            world.local.clock.advance(timedelta(hours=1))
+        if change == "generation":
+            async with world.local.services.database.transaction() as session:
+                managed = await session.get(ManagedVm, UUID(vm["id"]))
+                assert managed is not None
+                managed.generation += 1
+        return observed
+
+    agents.observe_domain.side_effect = observe
+    response = await world.local.post(f"{url}/power-drift", body, key())
+    assert response.status_code == 409, response.text
+    async with world.local.services.database.transaction() as session:
+        assert not await session.scalar(select(ComputeEvent).where(ComputeEvent.action.startswith("vm.power_drift")))
+
+
+@pytest.mark.parametrize("present", [True, False])
+async def test_power_drift_on_legacy_agent(world: World, present: bool) -> None:
+    """
+    Require the guest to be present in a full sample from an older agent.
+    """
+    url, body, agents = await _power_drift(world)
+    async with world.local.services.database.transaction() as session:
+        node = await session.get(Node, world.node_id)
+        assert node is not None
+        node.capabilities = [cap for cap in node.capabilities if cap != CAPABILITY_DOMAIN_OBSERVATION]
+
+    agents.observe.return_value = NodeObservation.model_validate(
+        {
+            "collected_at_unix_ms": body["state_changed_at_unix_ms"],
+            "host_error": "unavailable",
+            "hypervisor": {
+                "driver": "QEMU",
+                "libvirt_version": 1,
+                "hypervisor_version": 1,
+                "vms": [agents.observe_domain.return_value] if present else [],
+            },
+        }
+    )
+    response = await world.local.post(f"{url}/power-drift", body, key())
+    assert response.status_code == (200 if present else 409), response.text
+    agents.observe_domain.assert_not_awaited()
+    agents.observe.assert_awaited_once()

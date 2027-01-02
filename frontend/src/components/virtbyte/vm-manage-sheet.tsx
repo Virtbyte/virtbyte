@@ -19,6 +19,7 @@ import { isManageable } from "@/lib/vm";
 import {
   useBackupSchedules,
   useBackups,
+  useRecoverBackup,
   useChangeBackup,
   useCreateBackupSchedule,
   useDeleteBackupSchedule,
@@ -32,6 +33,7 @@ import { CopyButton } from "./copy-button";
 import { CheckboxRow, Field, ReviewGroup, ReviewRow, UnitInput } from "./form-bits";
 import { HardwareAdvancedSections } from "./hardware-advanced-sections";
 import { useI18n } from "./i18n-provider";
+import { PowerDriftPanel } from "./power-drift-panel";
 import { StatusBadge } from "./status-badge";
 import { VmExtensionsCard } from "./vm-extensions-card";
 import { VmOnlineOpsCard } from "./vm-online-ops-card";
@@ -70,6 +72,7 @@ export function VmManageSheet({
   vm,
   feature,
   admin,
+  canRecover,
   canManage = admin,
   currentUserId = null,
   open,
@@ -79,6 +82,7 @@ export function VmManageSheet({
   vm: ManagedVm | null;
   feature: VmFeatureKind;
   admin: boolean;
+  canRecover: boolean;
   canManage?: boolean;
   currentUserId?: string | null;
   open: boolean;
@@ -133,7 +137,7 @@ export function VmManageSheet({
             <ConfigureSection projectId={projectId} vm={activeVm} initialHardware={hardware} />
           )}
           {effectiveFeature === "snapshots" && <VmSnapshotsTab projectId={projectId} vm={activeVm} />}
-          {effectiveFeature === "backups" && <BackupsView projectId={projectId} vm={activeVm} />}
+          {effectiveFeature === "backups" && <BackupsView projectId={projectId} vm={activeVm} canRecover={canRecover} />}
           {effectiveFeature === "storage" && <VmStorageTab projectId={projectId} vm={activeVm} admin={admin} />}
           {effectiveFeature === "online" && <VmOnlineOpsCard projectId={projectId} vm={activeVm} />}
           {effectiveFeature === "resilience" && <VmResilienceCard projectId={projectId} vm={activeVm} />}
@@ -190,7 +194,9 @@ function VmSpecsView({
 
   return (
     <div className="space-y-4">
-      {vm.drift_kind ? (
+      {vm.drift_kind === "POWER_MISMATCH" ? (
+        <PowerDriftPanel vm={vm} projectId={projectId} admin={admin} />
+      ) : vm.drift_kind ? (
         <Alert>
           <AlertTitle className="flex flex-wrap items-center justify-between gap-2">
             <span>{t("vmOps.manage.driftDetected")}</span>
@@ -405,7 +411,68 @@ function VmSpecsView({
   );
 }
 
-function BackupsView({ projectId, vm }: { projectId: string; vm: ManagedVm }) {
+function DrillReport({ report }: { report: NonNullable<BackupView["last_drill"]> }) {
+  const { t } = useI18n();
+  const checks = [
+    [t("vmOps.backups.verified"), report.archive_verified],
+    [t("vmOps.backups.booted"), report.booted],
+    [t("vmOps.backups.agentReply"), report.guest_agent],
+  ] as const;
+  return (
+    <div className="mt-2 flex flex-wrap gap-2 text-xs">
+      <span>{t("vmOps.backups.lastDrill")} · {(report.elapsed_ms / 1000).toFixed(1)} s</span>
+      {checks.map(([label, passed]) => (
+        <span key={label} className={passed ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"}>
+          {passed ? "✓" : "–"} {label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function RecoveryForm({ projectId, vm, backup, drill, onClose }: {
+  projectId: string;
+  vm: ManagedVm;
+  backup: BackupView;
+  drill: boolean;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const { toast } = useToast();
+  const recover = useRecoverBackup(projectId, vm);
+  const [name, setName] = React.useState("");
+  const [key] = React.useState(() => crypto.randomUUID());
+  const title = t(drill ? "vmOps.backups.drill" : "vmOps.backups.restoreNew");
+  return (
+    <form className="space-y-3 rounded-lg border p-3" onSubmit={(event) => {
+      event.preventDefault();
+      recover.mutate({ backupId: backup.id, name: drill ? null : name, key }, {
+        onSuccess: () => {
+          toast({ title: t("vmOps.backups.recoveryQueued"), description: backup.name });
+          onClose();
+        },
+      });
+    }}>
+      <h3 className="font-medium">{title} · {backup.name}</h3>
+      <p className="text-sm text-muted-foreground">
+        {t(drill ? "vmOps.backups.drillHint" : "vmOps.backups.restoreNewHint")}
+      </p>
+      {!drill && (
+        <Field label={t("vmOps.backups.newName")} htmlFor="recovery-name" required>
+          <Input id="recovery-name" value={name} onChange={(event) => setName(event.target.value)}
+            required maxLength={64} pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" />
+        </Field>
+      )}
+      {recover.error && <p role="alert" className="text-sm text-destructive">{recover.error.message}</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={recover.isPending}>{title}</Button>
+        <Button type="button" variant="outline" disabled={recover.isPending} onClick={onClose}>{t("common.cancel")}</Button>
+      </div>
+    </form>
+  );
+}
+
+function BackupsView({ projectId, vm, canRecover }: { projectId: string; vm: ManagedVm; canRecover: boolean }) {
   const { t, formatBytes } = useI18n();
   const { toast } = useToast();
   const backups = useBackups(projectId, vm.id);
@@ -414,6 +481,7 @@ function BackupsView({ projectId, vm }: { projectId: string; vm: ManagedVm }) {
   const createSchedule = useCreateBackupSchedule(projectId, vm.id);
   const deleteSchedule = useDeleteBackupSchedule(projectId, vm.id);
 
+  const [recovery, setRecovery] = React.useState<{ backup: BackupView; drill: boolean } | null>(null);
   const [backupName, setBackupName] = React.useState("");
   const [restoring, setRestoring] = React.useState<BackupView | null>(null);
   const [confirmName, setConfirmName] = React.useState("");
@@ -426,7 +494,7 @@ function BackupsView({ projectId, vm }: { projectId: string; vm: ManagedVm }) {
       {(backups.data ?? []).length > 0 ? (
         <div className="divide-y rounded-lg border">
           {(backups.data ?? []).map((backup) => (
-            <div key={backup.id} className="flex items-center justify-between gap-3 p-3">
+            <div key={backup.id} className="flex flex-wrap items-center justify-between gap-3 p-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="truncate text-sm font-medium">{backup.name}</span>
@@ -436,15 +504,33 @@ function BackupsView({ projectId, vm }: { projectId: string; vm: ManagedVm }) {
                   {backup.size_bytes != null ? formatBytes(backup.size_bytes) : t("vmOps.backups.sizePending")} ·{" "}
                   {t("vmOps.backups.checksumsCount", { count: Object.keys(backup.checksums).length })}
                 </p>
+                {backup.last_drill ? <DrillReport report={backup.last_drill} /> : null}
                 {backup.error ? <p className="text-xs text-destructive">{backup.error}</p> : null}
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canRecover && backup.state === "READY" ? (
+                  <>
+                    <Button type="button" size="sm" variant="outline" onClick={() => {
+                      setRestoring(null);
+                      setRecovery({ backup, drill: false });
+                    }}>
+                      {t("vmOps.backups.restoreNew")}
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" onClick={() => {
+                      setRestoring(null);
+                      setRecovery({ backup, drill: true });
+                    }}>
+                      {t("vmOps.backups.drill")}
+                    </Button>
+                  </>
+                ) : null}
                 {backup.state === "READY" ? (
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
                     onClick={() => {
+                      setRecovery(null);
                       setRestoring(restoring?.id === backup.id ? null : backup);
                       setConfirmName("");
                     }}
@@ -477,6 +563,17 @@ function BackupsView({ projectId, vm }: { projectId: string; vm: ManagedVm }) {
         <p className="rounded-lg border bg-muted/30 p-4 text-xs text-muted-foreground">
           {t("vmOps.backups.emptyState")}
         </p>
+      )}
+
+      {recovery && (
+        <RecoveryForm
+          key={recovery.backup.id + String(recovery.drill)}
+          projectId={projectId}
+          vm={vm}
+          backup={recovery.backup}
+          drill={recovery.drill}
+          onClose={() => setRecovery(null)}
+        />
       )}
 
       {restoring ? (

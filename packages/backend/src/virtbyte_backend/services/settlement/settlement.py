@@ -16,6 +16,7 @@ from virtbyte_backend.services.settlement.compute_rules import (
     configured,
     deleted,
     provisioned,
+    recovered,
     vm_cloned,
 )
 from virtbyte_backend.services.settlement.context import SettlementOutcome, SettlementRepos
@@ -47,6 +48,7 @@ SETTLED_ON_FAILURE = (
     CommandKind.SNAPSHOT_CREATE,
     CommandKind.SNAPSHOT_DELETE,
     CommandKind.BACKUP_CREATE,
+    CommandKind.BACKUP_RECOVER,
     CommandKind.BACKUP_RESTORE,
     CommandKind.BACKUP_DELETE,
     CommandKind.DISK_MOVE,
@@ -73,6 +75,7 @@ _RULES: dict[CommandKind, Rule] = {
     CommandKind.SNAPSHOT_CREATE: snapshot_created,
     CommandKind.SNAPSHOT_DELETE: snapshot_deleted,
     CommandKind.SNAPSHOT_REVERT: reverted,
+    CommandKind.BACKUP_RECOVER: recovered,
     CommandKind.BACKUP_RESTORE: backup_restored,
     CommandKind.BACKUP_DELETE: backup_deleted,
     CommandKind.DISK_MOVE: disk_moved,

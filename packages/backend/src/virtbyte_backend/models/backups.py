@@ -86,6 +86,7 @@ class VmBackup(Base):
     size_bytes: Mapped[int | None] = mapped_column(BigInteger, default=None)
     checksums: Mapped[dict[str, str]] = mapped_column(JSONB, default=dict, server_default="{}")
     disks: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default="[]")
+    last_drill: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
     config: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
     error: Mapped[str | None] = mapped_column(String, default=None)
     replicated_target_id: Mapped[UUID | None] = mapped_column(

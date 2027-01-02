@@ -46,6 +46,6 @@ class CommandAgentMixin(AgentClientBase):
         """
         return await self._request_model(
             address,
-            RpcRequest("GET", f"{COMMAND_EXECUTIONS_PATH}/{command_id}", params={"wait": "1"}),
+            RpcRequest("GET", f"{COMMAND_EXECUTIONS_PATH}/{command_id}", params={"wait": "1"}, traffic="status"),
             RpcResponse(CommandExecution, "command execution", max_bytes=MAX_COMMAND_RESPONSE_BYTES),
         )

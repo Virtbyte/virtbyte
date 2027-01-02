@@ -159,7 +159,31 @@ Follow the [container deployment guide](docs/runbooks/deploy-containers.md) to c
 TLS and enroll your hypervisor agents. For the initial administrator, follow the
 [identity setup](docs/runbooks/identity.md#administration).
 
-### Native installation
+### Install from GitHub Releases
+
+On Linux x86_64 with `apt-get` or `dnf`, install both the control plane and the agent
+without cloning the repository. You need Bash, `curl`, Python 3, `sha256sum`, and
+root access or `sudo`. Your package repositories must provide Python 3.14.
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Virtbyte/virtbyte/main/tools/install.sh)
+```
+
+The [installer](tools/install.sh) selects the first recent stable release with all
+requested packages, prints its version, and checks each download against GitHub's
+SHA-256 digest before invoking the package manager. A newer release without packages
+is skipped. Pass `control-plane` or `agent` for a single component, followed by an
+optional release tag to pin the version.
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Virtbyte/virtbyte/main/tools/install.sh) agent v0.1.1
+```
+
+After installation, follow the [native deployment guide](docs/runbooks/deploy-plain-os.md#configure-migrate-and-start)
+to configure PostgreSQL, OIDC, TLS and agent enrollment before starting services.
+For packaged control planes, the PKI helper is at `/usr/share/virtbyte/tools/pki_bootstrap.py`.
+
+### Native installation from a checkout
 
 The repository includes a systemd installer for Linux hosts. Install the prerequisites
 (`uv`, Python 3.14 and, when building the frontend, Node.js 22+ and pnpm 10) before running
@@ -266,7 +290,7 @@ browser verification.
 
 ## Releases
 
-A pushed version tag such as `v0.1.0` triggers the release builds in
+A pushed version tag such as `v0.2.0` triggers the release builds in
 [GitHub Actions](.github/workflows/ci.yml). Regular branch and pull request CI
 checks source changes. The release workflow builds Linux amd64 DEB and RPM packages
 for the control plane and agent, Python wheels and source distributions, the static

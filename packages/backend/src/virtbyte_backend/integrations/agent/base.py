@@ -21,6 +21,7 @@ from virtbyte_backend.integrations.agent.transport import (
     check_stream_status,
     error_summary,
     file_chunks,
+    read_rpc,
     verify_channel,
 )
 from virtbyte_contracts.agent import COMMANDS_PATH, DOMAIN_OBSERVATIONS_PATH, IMAGES_PATH, OBSERVATION_PATH
@@ -68,6 +69,7 @@ class RpcRequest:
     body: str | None = None
     params: dict[str, str] | None = None
     request_timeout: float | None = None
+    traffic: Traffic | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,9 +265,7 @@ class AgentClientBase:
         :param response: expected model and validation limits.
         :raises AgentError: on transport, size limit, or validation failure.
         """
-        content = await self._send(address, request)
-        if response.max_bytes is not None and len(content) > response.max_bytes:
-            raise AgentError(response.oversized_message or f"agent {response.label} is too large")
+        content = await self._send(address, request, response)
 
         try:
             return response.model.model_validate_json(content)
@@ -283,41 +283,45 @@ class AgentClientBase:
         :param response: expected element model and validation label.
         :raises AgentError: on transport or validation failure.
         """
-        content = await self._send(address, request)
+        content = await self._send(address, request, response)
         try:
             adapter = TypeAdapter(response.model)
             return adapter.validate_json(content)
         except ValidationError as error:
             raise AgentError(f"agent sent an invalid {response.label}") from error
 
-    async def _send(self, address: AgentAddress, request: RpcRequest) -> bytes:
+    async def _send(
+        self, address: AgentAddress, request: RpcRequest, response: RpcResponse[object] | None = None
+    ) -> bytes:
         """
-        Make one request to the pinned agent and return the body.
+        Read a pinned RPC response, retrying a dropped read-only connection once.
 
-        :param address: agent origin and certificate pin.
-        :param request: HTTP method, path, and optional request data and timeout.
-        :raises AgentError: if the request fails in any way.
+        :param address: Agent origin and certificate pin.
+        :param request: HTTP method, path, body and timeout.
+        :param response: Optional response size and validation policy.
+        :raises AgentError: If the request fails or exceeds its response limit.
         """
         observe = request.path == OBSERVATION_PATH or request.path.startswith(DOMAIN_OBSERVATIONS_PATH)
-        traffic: Traffic = "observe" if observe else "control"
+        traffic = request.traffic or ("observe" if observe else "control")
         client = await self._client(address.endpoint, address.pin, traffic=traffic)
 
         headers = {"content-type": "application/json"} if request.body is not None else None
-        effective_timeout = self._timeout if request.request_timeout is None else request.request_timeout
+        duration = self._timeout if request.request_timeout is None else request.request_timeout
+        outgoing = client.build_request(
+            request.method,
+            address.endpoint.rstrip("/") + request.path,
+            content=request.body,
+            headers=headers,
+            params=request.params,
+            timeout=self._timeouts(duration),
+        )
+
+        limit = response.max_bytes if response else None
+        message = (response.oversized_message or f"agent {response.label} is too large") if response else ""
         try:
-            response = await client.request(
-                request.method,
-                address.endpoint.rstrip("/") + request.path,
-                content=request.body,
-                headers=headers,
-                params=request.params,
-                timeout=self._timeouts(effective_timeout),
-            )
-            response.raise_for_status()
+            return await read_rpc(client, outgoing, limit, message)
         except httpx.HTTPError as error:
             raise AgentError(f"agent request failed: {error_summary(error)}") from error
-
-        return response.content
 
     async def _client(self, endpoint: str, pin: bytes, *, traffic: Traffic = OBSERVE_TRAFFIC) -> httpx.AsyncClient:
         """

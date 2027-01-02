@@ -286,6 +286,30 @@ export function useRetryTask(projectId: string) {
   });
 }
 
+export function usePowerDecision(projectId: string) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({ vm, decision }: { vm: ManagedVm; decision: "repair" | "accept" }) => {
+      const changed = vm.power_drift?.state_changed_at_unix_ms;
+      const state = vm.observed_state;
+      if (changed == null || (state !== "running" && state !== "stopped" && state !== "paused")) {
+        throw new Error("Missing power observation");
+      }
+
+      const outcome = await api.POST("/api/v1/projects/{project_id}/vms/{vm_id}/power-drift", {
+        params: {
+          path: { project_id: projectId, vm_id: vm.id },
+          header: { "Idempotency-Key": keyFor(`power-drift:${vm.id}:${vm.generation}:${changed}:${decision}`) },
+        },
+        body: { expected_generation: vm.generation, observed_state: state, state_changed_at_unix_ms: changed, decision },
+      });
+      return unwrap(outcome, "Power decision refused");
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: projectKeys.scope(projectId) }),
+  });
+}
+
 export function useReconcileVm(projectId: string) {
   const queryClient = useQueryClient();
 

@@ -52,11 +52,13 @@ from virtbyte_agent.services.guest_storage import (
 )
 from virtbyte_agent.services.iso_media import IsoMedia
 from virtbyte_agent.services.online_ops import OnlineOpsHandler
+from virtbyte_agent.services.recovery import Recovery
 from virtbyte_agent.services.resilience import ResilienceHandler
 from virtbyte_agent.services.responses import done, failed
 from virtbyte_agent.services.snapshots import SnapshotHandler
 from virtbyte_contracts.agent import (
     CAPABILITY_BACKUP,
+    CAPABILITY_BACKUP_RECOVERY,
     CAPABILITY_CLEANUP,
     CAPABILITY_CONFIGURE,
     CAPABILITY_DELETE,
@@ -123,6 +125,7 @@ class LifecycleStores:
     backup_store: BackupStore | None = None
     ova_store: OvaStore | None = None
     image_cache: ImageCache | None = None
+    allow_guest_agent: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,6 +186,7 @@ class Lifecycle:
         self._networks = policy.networks
         self._journal = journal
 
+        self._allow_guest_agent = stores.allow_guest_agent
         self._backups = stores.backup_store
         self._ova = stores.ova_store
         self._iso_media = IsoMedia(client, policy.pools, stores.image_cache)
@@ -211,6 +215,9 @@ class Lifecycle:
 
         if self._backups is not None:
             granted.append(CAPABILITY_BACKUP)
+        if self._backups is not None and self._delete and self._cleanup:
+            granted.append(CAPABILITY_BACKUP_RECOVERY)
+
         if self._online_ops:
             granted.extend((CAPABILITY_ONLINE_OPS, CAPABILITY_ISO_HOTSWAP))
         if self._live_migration:
@@ -298,6 +305,20 @@ class Lifecycle:
         :return: The command outcome and any failure reason.
         """
         return await self._snapshot_handler.snapshot(request)
+
+    async def recover(self, request: CommandRequest) -> CommandResponse:
+        """
+        Restore a fresh isolated VM or exercise a temporary recovery guest.
+
+        :param request: Journaled recovery request.
+        """
+        if self._backups is None or self._journal is None or not self._delete or not self._cleanup:
+            return failed(request, "refused", "backup recovery requires backups, delete and cleanup permissions")
+        if request.recovery is None or (request.recovery.drill and not self._allow_guest_agent):
+            return failed(request, "refused", "recovery drills require guest agent access")
+        return await Recovery(self._client, self._backups, self._journal, self._pools, self._allow_guest_agent).run(
+            request
+        )
 
     async def backup(self, request: CommandRequest) -> CommandResponse:
         """

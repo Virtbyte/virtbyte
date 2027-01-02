@@ -15,7 +15,7 @@ Usage: build_packages.sh [options]
 Options:
   --target <all|control-plane|agent>   Which component(s) to package separately (default: all)
   --packager <all|deb|rpm>             Package format(s) to build (default: all)
-  --version <ver>                      Package version (default: VIRTBYTE_VERSION or 0.1.0)
+  --version <ver>                      Package version (default: VIRTBYTE_VERSION or 0.2.0)
   --arch <arch>                        Target architecture (default: VIRTBYTE_ARCH or amd64)
   --out-dir <dir>                      Output directory (default: dist/packages)
   --skip-frontend-build                Reuse existing frontend/out for control-plane build

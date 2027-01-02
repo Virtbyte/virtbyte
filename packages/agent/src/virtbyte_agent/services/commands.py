@@ -460,6 +460,8 @@ class CommandExecutor:
                 return await self._delete(lifecycle, request)
             case CommandKind.CLEANUP:
                 return await lifecycle.cleanup(request)
+            case CommandKind.BACKUP_RECOVER:
+                return await lifecycle.recover(request)
             case CommandKind.BACKUP_CREATE | CommandKind.BACKUP_DELETE | CommandKind.BACKUP_RESTORE:
                 return await lifecycle.backup(request)
             case CommandKind.SNAPSHOT_CREATE | CommandKind.SNAPSHOT_REVERT | CommandKind.SNAPSHOT_DELETE:

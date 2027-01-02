@@ -24,6 +24,7 @@ ACTIVE = tuple(status.value for status in ACTIVE_STATUSES)
 # Maintenance holds queued starts and provisioning; shutdowns still go.
 HELD_IN_MAINTENANCE = (
     CommandKind.START.value,
+    CommandKind.BACKUP_RECOVER.value,
     CommandKind.PROVISION.value,
     CommandKind.REBOOT.value,
     CommandKind.FORCE_REBOOT.value,
@@ -167,6 +168,26 @@ class TaskRepository:
 
         statement = statement.order_by(ComputeEvent.id.desc()).limit(limit)
         return list((await self._session.scalars(statement)).all())
+
+    async def last_power_task(self, vm_id: UUID) -> OperationTask | None:
+        """
+        Return the last successful power command for a VM.
+
+        :param vm_id: Managed VM identity.
+        """
+        kinds = (
+            CommandKind.START,
+            CommandKind.SHUTDOWN,
+            CommandKind.FORCE_STOP,
+            CommandKind.REBOOT,
+            CommandKind.FORCE_REBOOT,
+        )
+        statement = select(OperationTask).where(
+            OperationTask.vm_id == vm_id,
+            OperationTask.status == TaskStatus.SUCCEEDED.value,
+            OperationTask.kind.in_(kinds),
+        )
+        return await self._session.scalar(statement.order_by(OperationTask.generation.desc()).limit(1))
 
     async def at_generation(self, vm_id: UUID, generation: int) -> OperationTask | None:
         """

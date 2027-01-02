@@ -380,6 +380,11 @@ async def test_storage_pools_ova_and_disk_control_paths(database_url: str, tmp_p
                 ),
             )
             assert dview.read_iops_sec == 500
+            updated = await dctl.update_disk_qos(
+                project_id, vm_id, disk_id, DiskQosUpdateRequest(read_iops_sec=100, write_iops_sec=50)
+            )
+            assert (updated.read_iops_sec, updated.write_iops_sec) == (100, 50)
+            assert updated.storage_policy_id == pol.id
             cleared = await dctl.update_disk_qos(
                 project_id, vm_id, disk_id, DiskQosUpdateRequest(storage_policy_id=None)
             )
@@ -407,6 +412,18 @@ async def test_storage_pools_ova_and_disk_control_paths(database_url: str, tmp_p
                     StorageSourceDiscoverRequest(node_id=node_id, pool_type="netfs")
                 )
 
+            node = await session.get(Node, node_id)
+            assert node is not None
+            node.revoked = True
+            with pytest.raises(NodeUnavailableError):
+                await dctl.reclaim_disk(project_id, vm_id, disk_id, DiskReclaimRequest())
+            with pytest.raises(NodeUnavailableError):
+                await dctl.discover_sources(StorageSourceDiscoverRequest(node_id=node_id, pool_type="netfs"))
+            agents.apply_disk_io_tune.reset_mock()
+            await dctl.update_disk_qos(project_id, vm_id, disk_id, DiskQosUpdateRequest(read_iops_sec=200))
+            agents.apply_disk_io_tune.assert_not_called()
+            node.revoked = False
+
             # OvaCoordinator export stream/fallback + delete + import_ova via legacy store + error handling
             adm = Admission(session, policy, clock)
             comp = ComputeService(session, adm, policy, clock)
@@ -432,6 +449,13 @@ async def test_storage_pools_ova_and_disk_control_paths(database_url: str, tmp_p
 
             with pytest.raises(OvaExportNotFoundError):
                 await ova.stream_ova_export(project_id, vm_id, uuid4())
+
+            agents.open_ova_export_stream = AsyncMock(return_value=_empty_stream())
+            fname, stream = await ova.stream_ova_export(project_id, vm_id, exp_id)
+            assert fname == "exp1.ova" and [c async for c in stream] == [b"chunk"]
+            agents.open_ova_export_stream.side_effect = AgentError("stream unavailable")
+            with pytest.raises(NodeUnavailableError, match="stream unavailable"):
+                await ova.stream_ova_export(project_id, vm_id, exp_id)
 
             bad_tar_buf = io.BytesIO()
             with tarfile.open(fileobj=bad_tar_buf, mode="w"):

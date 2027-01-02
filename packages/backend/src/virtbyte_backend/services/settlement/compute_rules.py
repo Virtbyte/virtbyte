@@ -2,13 +2,15 @@
 Settlement rules for VM lifecycle, provisioning, configuration, deletion, cleanup, and cloning.
 """
 
+from uuid import UUID
+
 from virtbyte_backend.models import ManagedVm, OperationTask, RetentionReceipt
 from virtbyte_backend.repositories.storage import ACTIVE_ATTACHMENT_STATES
 from virtbyte_backend.repositories.storage.records import AttachmentTransition
 from virtbyte_backend.services.settlement.context import MIB, SettlementOutcome, SettlementRepos
 from virtbyte_contracts.commands import ConfigureSpec, DeletePolicy, DeleteSpec
 
-__all__ = ["bound", "cleaned", "configured", "deleted", "provisioned", "vm_cloned"]
+__all__ = ["bound", "cleaned", "configured", "deleted", "provisioned", "recovered", "vm_cloned"]
 
 
 async def bound(
@@ -50,6 +52,38 @@ async def provisioned(
             to_state="ATTACHED" if outcome.succeeded else "RECOVERY_REQUIRED", only_states=("RESERVED",)
         ),
     )
+
+
+async def recovered(
+    repos: SettlementRepos,
+    vm: ManagedVm,
+    task: OperationTask,
+    outcome: SettlementOutcome,
+) -> None:
+    """
+    Release the archive and settle the independent VM only after a confirmed agent response.
+
+    :param repos: Transaction repositories.
+    :param vm: Recovery target.
+    :param task: Finished recovery command.
+    :param outcome: Terminal outcome and agent response.
+    """
+    recovery = task.command["recovery"]
+    backup = await repos.backups.get(UUID(recovery["backup_id"]))
+    report = outcome.response.recovery_report if outcome.response and recovery["drill"] else None
+    if backup is not None:
+        backup.state = "READY"
+        backup.error = None if outcome.succeeded else task.last_error
+        if report is not None:
+            backup.last_drill = report.model_dump(mode="json")
+
+    cleaned_up = outcome.response is not None and outcome.response.stage == "recovery-failed"
+    if report is not None or cleaned_up:
+        vm.deleted_at = outcome.now
+        await repos.set_disks(vm, None, "RELEASED")
+        return
+
+    await provisioned(repos, vm, task, outcome)
 
 
 async def configured(

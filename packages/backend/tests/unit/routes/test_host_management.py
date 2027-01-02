@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -182,6 +182,25 @@ async def _make_held_task(world: World) -> str:
         await world.engine.run_once()
     task_id: str = accepted["task_id"]
     return task_id
+
+
+async def test_operator_retry_supersedes_a_held_task(world: World) -> None:
+    """
+    Retry a held start through the node-wide operator endpoint, using the current VM generation.
+    """
+    task_id = await _make_held_task(world)
+    await world.report()
+    body = {"reason": "agent is reachable again"}
+    unknown = await world.local.post(f"/api/v1/nodes/tasks/{uuid4()}/retry", body, key())
+    assert unknown.status_code == 404
+
+    retry = await world.local.post(f"/api/v1/nodes/tasks/{task_id}/retry", body, key())
+    assert retry.status_code == 202, retry.text
+    assert retry.json()["task_id"] != task_id
+    assert (await world.local.browser.get("/api/v1/nodes/tasks/held")).json()["items"] == []
+    await world.engine.run_once()
+    assert (await world.local.browser.get(f"{BASE}/tasks/{task_id}")).json()["status"] == "SUPERSEDED"
+    assert (await world.local.browser.get(retry.json()["task_url"])).json()["status"] == "SUCCEEDED"
 
 
 async def test_held_task_operator_routes_and_cli(

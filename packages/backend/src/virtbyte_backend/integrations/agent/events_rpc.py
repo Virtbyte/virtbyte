@@ -24,6 +24,7 @@ from virtbyte_contracts.observation import NodeObservation, ObservedVm
 
 __all__ = ["MAX_EVENT_LINE_BYTES", "EventAgentMixin"]
 
+EVENT_IDLE_TIMEOUT: Final = 45.0
 MAX_EVENT_LINE_BYTES: Final[int] = 64 << 10
 
 
@@ -99,9 +100,10 @@ class EventAgentMixin(AgentClientBase):
         :raises AgentError: if connection fails, pin mismatches, or HTTP status indicates failure.
         :yields: An iterator delivering hypervisor events until the subscription closes.
         """
-        client = await self._client(endpoint, pin)
+        client = await self._client(endpoint, pin, traffic="events")
         url = f"{endpoint.rstrip('/')}{EVENTS_STREAM_PATH}"
-        stream_timeout = httpx.Timeout(self._timeout, read=None)
+        stream_timeout = self._timeouts(self._timeout)
+        stream_timeout.read = EVENT_IDLE_TIMEOUT
 
         try:
             async with client.stream(

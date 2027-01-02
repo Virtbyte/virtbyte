@@ -19,7 +19,7 @@ from virtbyte_backend.dependencies import (
     require_project_permission,
     require_vm_permission,
 )
-from virtbyte_backend.dependencies.services.recovery import get_operator_tasks
+from virtbyte_backend.dependencies.services.recovery import get_operator_tasks, get_power_drift
 from virtbyte_backend.domain.list_queries import ManagedVmQuery
 from virtbyte_backend.domain.operation_context import OperationContext
 from virtbyte_backend.domain.principals import Permission, Principal
@@ -33,6 +33,8 @@ from virtbyte_backend.schemas.compute import (
     ComputeEventPage,
     ManagedVmPage,
     ManagedVmView,
+    PowerDecision,
+    PowerDecisionResult,
     ReconcileRequest,
     RetryRequest,
     TaskAccepted,
@@ -43,6 +45,7 @@ from virtbyte_backend.schemas.compute import (
 from virtbyte_backend.schemas.pagination import BackwardPageParams, ForwardPageParams
 from virtbyte_backend.services.compute import ComputeService
 from virtbyte_backend.services.compute.operator_tasks import OperatorTaskCoordinator
+from virtbyte_backend.services.compute.power_drift import PowerDriftService
 from virtbyte_backend.services.projects import ProjectService
 from virtbyte_backend.services.reconciliation import ReconciliationService
 from virtbyte_contracts.commands import CommandKind
@@ -194,6 +197,36 @@ async def request_action(
     )
     wake(accepted)
     return accepted
+
+
+@router.post("/vms/{vm_id}/power-drift", dependencies=[Depends(require_csrf)])
+async def resolve_power_drift(
+    project_id: UUID,
+    vm_id: UUID,
+    body: PowerDecision,
+    principal: Annotated[Principal, Depends(platform_admin)],
+    service: Annotated[PowerDriftService, Depends(get_power_drift)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    key: IdempotencyKey,
+    wake: Annotated[Callable[[TaskAccepted], None], Depends(get_engine_wake)],
+) -> PowerDecisionResult:
+    """
+    Confirm the current power state and apply one explicit operator decision.
+
+    :param project_id: Owning project.
+    :param vm_id: Managed VM.
+    :param body: Expected observation and selected action.
+    :param principal: Platform administrator.
+    :param service: Power drift service.
+    :param request_id: Correlation ID.
+    :param key: Idempotency key.
+    :param wake: Task engine notification.
+    """
+    result = await service.resolve(VmRef(project_id, vm_id), body, OperationContext(principal.actor, request_id, key))
+    if result.task is not None:
+        wake(result.task)
+
+    return result
 
 
 @router.post("/vms/{vm_id}/reconcile", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(require_csrf)])

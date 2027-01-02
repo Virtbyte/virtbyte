@@ -28,6 +28,7 @@ __all__ = [
     "check_stream_status",
     "error_summary",
     "file_chunks",
+    "read_rpc",
     "verify_channel",
 ]
 
@@ -82,6 +83,26 @@ async def file_chunks(path: Path) -> AsyncIterator[bytes]:
         # layout-while: Read file blocks asynchronously until EOF without blocking the event loop.
         while block := await asyncio.to_thread(handle.read, IMAGE_BLOCK):
             yield block
+
+
+async def read_rpc(client: httpx.AsyncClient, request: httpx.Request, limit: int | None, message: str) -> bytes:
+    """
+    Retry a dropped GET once on a fresh connection and bound the decoded response.
+
+    :param client: Pinned connection pool.
+    :param request: Prepared RPC request.
+    :param limit: Maximum decoded bytes when applicable.
+    :param message: Public error for an oversized reply.
+    """
+    for attempt in range(2):
+        try:
+            response = await client.send(request, stream=True)
+            return await _read_response(response, limit, message)
+        except httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError:
+            if attempt or request.method != "GET":
+                raise
+
+    raise RuntimeError("unreachable RPC retry state")
 
 
 async def verify_channel(channel: ClientConnection, pin: bytes, grant: ConsoleGrant | MediaGrant) -> None:
@@ -160,6 +181,31 @@ def error_summary(error: httpx.HTTPError) -> str:
         return "could not establish a secure connection to the agent"
 
     return "communication with the agent failed"
+
+
+async def _read_response(response: httpx.Response, limit: int | None, message: str) -> bytes:
+    """
+    Consume a streaming RPC response and always release its connection.
+
+    :param response: Open response.
+    :param limit: Maximum decoded bytes.
+    :param message: Public error for an oversized reply.
+    """
+    try:
+        await check_stream_status(response)
+        if limit is None:
+            return await response.aread()
+
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            if len(body) + len(chunk) > limit:
+                raise AgentError(message)
+
+            body.extend(chunk)
+
+        return bytes(body)
+    finally:
+        await response.aclose()
 
 
 def _response_detail(response: httpx.Response) -> str | None:

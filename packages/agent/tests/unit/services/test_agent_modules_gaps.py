@@ -89,6 +89,7 @@ from virtbyte_contracts.commands import (
     ProvisionSpec,
     VmCloneSpec,
 )
+from virtbyte_contracts.host_lifecycle import HostEvacuateRequest, HostPatchApplySpec
 from virtbyte_contracts.observation import VmRuntimeState
 from virtbyte_contracts.resilience import HostFenceRequest, MigrationPrepareSpec
 from virtbyte_contracts.storage import (
@@ -184,10 +185,27 @@ async def test_iso_media_change_prepare_and_cleanup_branches(tmp_path: Path) -> 
     refused = await media.change(req, cfg)
     assert refused.stage == "iso-change-refused"
 
+    client.update_domain_device.side_effect = LibvirtError("unexpected failure", code=ErrorNumber.XML_ERROR)
+    with pytest.raises(LibvirtError, match="unexpected failure"):
+        await media.change(req, cfg)
+    client.update_domain_device.side_effect = LibvirtError("busy", code=ErrorNumber.OPERATION_FAILED)
+    client.lookup_domain.side_effect = [domain_cd, domain]
+    with pytest.raises(LibvirtError, match="busy"):
+        await media.change(req, cfg)
+    client.lookup_domain.side_effect = None
+
     # iso-unconfirmed when observed path doesn't match target
     client.update_domain_device.side_effect = None
     confirmed = await media.change(req, cfg)
     assert confirmed.stage == "iso-unconfirmed"
+
+    cache.verified_size.return_value = None
+    assert (await media.change(req, cfg)).stage == "iso-missing"
+    cache.verified_size.return_value = len(iso_bytes)
+    client.get_domain_state.return_value = DomainState.SHUTOFF
+    client.lookup_domain.return_value = domain
+    await media.change(req, cfg)
+    client.attach_domain_device.assert_awaited_once()
 
     # prepare() existing volume verified copy & mismatch re-upload + remove_unused
     async def _dl(_pool: UUID, _name: str) -> AsyncMock:
@@ -219,6 +237,35 @@ async def test_iso_media_change_prepare_and_cleanup_branches(tmp_path: Path) -> 
     ]
     client.delete_pool_volume.side_effect = NoStorageVolumeError("already gone")
     await media.remove_unused(req.vm_id, pool, None)
+
+
+async def test_host_drain_reports_guests_that_remain_running() -> None:
+    """
+    Refuse maintenance and patching when guests remain active after shutdown requests.
+    """
+    guest = uuid4()
+    client = AsyncMock(spec=AsyncLibvirtClient)
+    domain = SimpleNamespace(uuid=str(guest))
+    client.list_domains.return_value = [domain]
+    client.lookup_domain.return_value = domain
+    client.get_domain_state.return_value = DomainState.RUNNING
+    client.get_driver_type.return_value = "QEMU"
+    client.get_library_version.return_value = 10010000
+    client.get_version.return_value = 9001000
+    service = HostLifecycleService(client)
+    request = HostEvacuateRequest(dry_run=False, timeout_seconds=5)
+    result = await service.evacuate(request)
+    assert not result.maintenance_ready
+    assert result.remaining_running == [guest]
+    assert not result.drained_vms
+    assert (await service.apply_patches(HostPatchApplySpec(stage="stage"))).status == "blocked"
+
+    client.shutdown_domain.side_effect = OperationInvalidError("cannot stop")
+    assert (await service.evacuate(request)).remaining_running == [guest]
+    fence = await service.fence_host(HostFenceRequest(mode="shutdown", dry_run=False, reason="split"))
+    assert not fence.stopped_vms
+    client.get_domain_state.return_value = DomainState.SHUTOFF
+    assert (await service.evacuate(request)).maintenance_ready
 
 
 async def test_resilience_service_all_paths() -> None:

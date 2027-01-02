@@ -2,9 +2,9 @@
 One provider per service, each over the request's database session.
 """
 
+from virtbyte_backend.dependencies.services.backups import get_backup_recovery, get_backup_service
 from virtbyte_backend.dependencies.services.compute_storage import (
     get_admission,
-    get_backup_service,
     get_compute_service,
     get_console_relay,
     get_console_service,
@@ -53,6 +53,7 @@ from virtbyte_backend.dependencies.services.platform import (
 __all__ = [
     "get_admission",
     "get_automation_service",
+    "get_backup_recovery",
     "get_backup_service",
     "get_cluster_service",
     "get_compute_service",

@@ -50,13 +50,13 @@ Build packages on a build host with `uv`, `pnpm`, and `nfpm` (control plane `bac
 
 ```bash
 # Build control plane (backend + frontend) packages only
-VIRTBYTE_VERSION=0.1.0 bash tools/build_control_plane_packages.sh
+VIRTBYTE_VERSION=0.2.0 bash tools/build_control_plane_packages.sh
 
 # Build hypervisor agent packages only
-VIRTBYTE_VERSION=0.1.0 bash tools/build_agent_packages.sh
+VIRTBYTE_VERSION=0.2.0 bash tools/build_agent_packages.sh
 
 # Or build both separately in one pass (also supports --target control-plane|agent --packager deb|rpm)
-VIRTBYTE_VERSION=0.1.0 bash tools/build_packages.sh
+VIRTBYTE_VERSION=0.2.0 bash tools/build_packages.sh
 # Outputs dist/packages/virtbyte-control-plane_*.{deb,rpm} and virtbyte-agent_*.{deb,rpm}
 ```
 

@@ -15,6 +15,7 @@ on:
 permissions:
   contents: read
 
+# Release builds and their required checks must not consume shared dependency caches.
 jobs:
   source:
     runs-on: ubuntu-latest
@@ -51,6 +52,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.14"
+          enable-cache: false
       - name: Install Python test infrastructure
         run: |
           sudo apt-get update
@@ -90,14 +92,13 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.14"
+          enable-cache: false
       - uses: pnpm/action-setup@v4
         with:
           version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: 26
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
       - run: uv sync --frozen
       - run: pnpm -C frontend install --frozen-lockfile
       - run: pnpm -C frontend gen:api && git diff --exit-code frontend/src/api
@@ -205,14 +206,13 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.14"
+          enable-cache: false
       - uses: pnpm/action-setup@v4
         with:
           version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: 26
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
       - uses: actions/setup-go@v5
         with:
           go-version-file: tools/terraform-provider-virtbyte/go.mod
@@ -308,6 +308,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.14"
+          enable-cache: false
       - name: Build image from the tagged checkout
         run: |
           bash tools/prepare_release.sh "$VERSION"

@@ -2,10 +2,15 @@
 Private host backup directory for exporting and restoring VM volumes with SHA-256 verification.
 """
 
+from __future__ import annotations
+
 import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import ExitStack, asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import BinaryIO, Final
 from uuid import UUID
 
 from libvirtpy.client import AsyncLibvirtClient
@@ -13,9 +18,9 @@ from libvirtpy.client import AsyncLibvirtClient
 from virtbyte_agent.integrations.streaming import read_chunks
 from virtbyte_contracts import VirtbyteError
 from virtbyte_contracts.commands import BackupDiskSpec
-from virtbyte_contracts.file_digest import copy_hashed_stream, sha256_file
+from virtbyte_contracts.file_digest import copy_hashed_stream, sha256_file, sha256_stream
 
-__all__ = ["BackupError", "BackupExport", "BackupStore"]
+__all__ = ["BackupError", "BackupExport", "BackupStore", "VerifiedDisk"]
 
 CHUNK_BYTES: Final[int] = 1 << 20
 
@@ -104,27 +109,44 @@ class BackupStore:
         verify_checksums: bool,
     ) -> None:
         """
-        Verify archived disk checksums and stream them back into target libvirt volumes.
+        Validate every archived disk before opening any target volume for upload.
 
         :param client: connected libvirt client.
         :param backup_id: source backup UUID.
         :param disks: target volumes and expected digests.
         :param verify_checksums: whether to enforce expected SHA-256 verification before upload.
-        :raises BackupError: if artifacts are missing or checksum verification fails.
+        :raises BackupError: if an archive is missing, unreadable or fails verification.
+        """
+        async with self.verified_disks(backup_id, disks, verify_checksums=verify_checksums) as verified:
+            for archive in verified:
+                await archive.upload(client, archive.disk.volume_name)
+
+    @asynccontextmanager
+    async def verified_disks(
+        self, backup_id: UUID, disks: list[BackupDiskSpec], *, verify_checksums: bool = True
+    ) -> AsyncIterator[list[VerifiedDisk]]:
+        """
+        Keep the verified files open across in-place and isolated restores.
+
+        :param backup_id: Source archive.
+        :param disks: Expected source volumes.
+        :param verify_checksums: Require a checksum for each source.
+        :yields: The complete, verified set in request order.
         """
         target_dir = self.directory_for(backup_id)
         if not await asyncio.to_thread(target_dir.is_dir):
             raise BackupError(f"backup archive {backup_id} is missing on this host")
 
-        for disk in disks:
-            archive_file = target_dir / disk.volume_name
-            if not await asyncio.to_thread(archive_file.is_file):
-                raise BackupError(f"backup file {disk.volume_name} is missing")
+        if not disks:
+            raise BackupError("backup restore requires at least one disk")
 
-            digest, size = await asyncio.to_thread(sha256_file, archive_file)
-            if verify_checksums and disk.sha256 is not None and digest != disk.sha256:
-                raise BackupError(f"checksum mismatch restoring {disk.volume_name}")
-            await _upload_from_file(client, disk, archive_file, size)
+        with ExitStack() as archives:
+            verified = []
+            for disk in disks:
+                archive = await _prepare_restore(archives, target_dir, disk, verify_checksums)
+                verified.append(archive)
+
+            yield verified
 
     def delete_backup(self, backup_id: UUID) -> None:
         """
@@ -181,24 +203,61 @@ async def _download_to_file(
     return digest, size
 
 
-async def _upload_from_file(
-    client: AsyncLibvirtClient,
-    disk: BackupDiskSpec,
-    archive_file: Path,
-    size: int,
-) -> None:
+@dataclass(frozen=True, slots=True)
+class VerifiedDisk:
     """
-    Stream a verified archive file back into a libvirt pool volume.
+    An open archive positioned at the start of the verified disk image.
+    """
 
-    :param client: connected libvirt client.
-    :param disk: target pool/volume descriptor.
-    :param archive_file: verified backup file.
-    :param size: exact byte length of ``archive_file``.
-    """
-    stream = await client.upload_pool_volume(disk.storage_pool_uuid, disk.volume_name, 0, size)
-    try:
-        with archive_file.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(CHUNK_BYTES), b""):
+    disk: BackupDiskSpec
+    handle: BinaryIO
+    size: int
+
+    async def upload(self, client: AsyncLibvirtClient, volume_name: str) -> None:
+        """
+        Upload the open image to a volume on the approved pool.
+
+        :param client: Local libvirt client.
+        :param volume_name: Destination volume name.
+        """
+        stream = await client.upload_pool_volume(self.disk.storage_pool_uuid, volume_name, 0, self.size)
+        try:
+            for chunk in iter(lambda: self.handle.read(CHUNK_BYTES), b""):
                 await stream.write(chunk)
-    finally:
-        await stream.close()
+        finally:
+            await stream.close()
+
+
+async def _prepare_restore(
+    archives: ExitStack, directory: Path, disk: BackupDiskSpec, verify_checksums: bool
+) -> VerifiedDisk:
+    """
+    Check one archive and retain its file handle until the entire restore finishes.
+
+    :param archives: Owner of the open archive files.
+    :param directory: Private backup directory.
+    :param disk: Expected volume and checksum.
+    :param verify_checksums: Require a matching SHA-256 digest.
+    :return: The validated archive and its actual byte length.
+    """
+    path = directory / disk.volume_name
+    if not await asyncio.to_thread(path.is_file):
+        raise BackupError(f"backup file {disk.volume_name} is missing")
+
+    if verify_checksums and disk.sha256 is None:
+        raise BackupError(f"missing checksum for {disk.volume_name}")
+
+    try:
+        handle = archives.enter_context(path.open("rb"))
+        digest, size = await asyncio.to_thread(sha256_stream, handle)
+        handle.seek(0)
+    except OSError as error:
+        raise BackupError(f"cannot read backup file {disk.volume_name}: {error}") from error
+
+    if verify_checksums and digest != disk.sha256:
+        raise BackupError(f"checksum mismatch restoring {disk.volume_name}")
+
+    if size == 0:
+        raise BackupError(f"backup file {disk.volume_name} is empty")
+
+    return VerifiedDisk(disk, handle, size)

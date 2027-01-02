@@ -43,9 +43,11 @@ from virtbyte_backend.schemas.storage_clusters import (
     StorageAffinityRuleCreate,
 )
 from virtbyte_backend.services import browser_media as bm_mod
+from virtbyte_backend.services.admission import Admission
 from virtbyte_backend.services.browser_media import MediaAccess, MediaProxy, MediaRequest, MediaTarget
 from virtbyte_backend.services.storage_ops.clusters import DatastoreClusterService
 from virtbyte_backend.settings import BackendSettings
+from virtbyte_contracts.agent import CAPABILITY_VM_ACTIONS
 from virtbyte_contracts.browser_media import CAPABILITY_BROWSER_ISO, CAPABILITY_BROWSER_ISO_BOOT, MediaGrant, MediaRange
 
 ADMIN = Principal(user_id=None, display_name="admin", platform_admin=True)
@@ -70,7 +72,7 @@ async def test_browser_media_access_and_proxy(database_url: str, monkeypatch: py
                     name="n-bm",
                     endpoint="https://127.0.0.1:8443",
                     certificate_sha256=b"m" * 32,
-                    capabilities=[CAPABILITY_BROWSER_ISO, CAPABILITY_BROWSER_ISO_BOOT],
+                    capabilities=[CAPABILITY_VM_ACTIONS, CAPABILITY_BROWSER_ISO, CAPABILITY_BROWSER_ISO_BOOT],
                     last_seen_at=now,
                 )
             )
@@ -95,7 +97,23 @@ async def test_browser_media_access_and_proxy(database_url: str, monkeypatch: py
         with pytest.raises(ConsoleRefusedError):
             await access.authorize(MediaRequest(VmRef(project_id, vm_id), 1, 4096), NON_ADMIN)
 
-        # Fake Admission to exercise live & staged authorization and still_allowed branches cleanly
+        request = MediaRequest(VmRef(project_id, vm_id), 1, 4096)
+        for state in ("running", "stopped"):
+            with monkeypatch.context() as scoped:
+                scoped.setattr(Admission, "guest_state", AsyncMock(return_value=state))
+                target = await access.authorize(request, ADMIN)
+                assert target.grant.staged is (state == "stopped")
+                assert await access.still_allowed(target, ADMIN)
+                assert not await access.still_allowed(
+                    MediaTarget(target.endpoint, b"x" * 32, target.grant, target.actor), ADMIN
+                )
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(Admission, "guest_state", AsyncMock(return_value="unknown"))
+            with pytest.raises(ConsoleRefusedError, match="browser ISO requires"):
+                await access.authorize(request, ADMIN)
+
+        # A staged session must follow the exact start intent that consumed its grant.
         grant_staged = MediaGrant(
             session_id=uuid4(),
             project_id=project_id,
@@ -141,9 +159,19 @@ async def test_browser_media_access_and_proxy(database_url: str, monkeypatch: py
         async with db.transaction() as session:
             vm_row = await session.get(ManagedVm, vm_id)
             assert vm_row is not None
+            assert not await MediaAccess._matches_start(session, vm_row, grant_staged)
             vm_row.generation = 2
             assert await MediaAccess._matches_start(session, vm_row, grant_staged) is True
 
+            other_session = grant_staged.model_copy(update={"session_id": uuid4()})
+            assert not await MediaAccess._matches_start(session, vm_row, other_session)
+            task = await session.get(OperationTask, task_id)
+            assert task is not None
+            task.kind = "shutdown"
+            await session.flush()
+            assert not await MediaAccess._matches_start(session, vm_row, grant_staged)
+
+        assert not await access.still_allowed(target_staged, ADMIN)
         # MediaProxy pump + serve + watch + error paths
         proxy = MediaProxy(
             BackendSettings(

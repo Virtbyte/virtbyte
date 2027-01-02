@@ -31,4 +31,5 @@ When delivery retries exhaust or a task is ambiguous (`requires_operator = true`
 
 ## 4. Discovery & Reconciliation Limits
 - The collector polls active nodes every `collector_interval_seconds`; stale or failing scans never overwrite good inventory.
+- For power drift, open **Workloads → Manage → VM details**. Compare desired power with the host state and the last successful power task. A platform admin can request a start or graceful shutdown, or keep the current running or stopped state by updating desired power. Both choices check the guest again and record an audit event. Refresh the VM details if the host or guest changed during the check.
 - `ReconciliationService` compares `ManagedVm` desired state against `DiscoveredVm` observations, surfacing `POWER_MISMATCH`, `MISSING_DOMAIN`, `SIZE_MISMATCH`, and `UNEXPECTED_DOMAIN` drift on `GET /vms` and queueing bounded repairs via `POST /api/v1/projects/{project_id}/vms/{vm_id}/reconcile`.
